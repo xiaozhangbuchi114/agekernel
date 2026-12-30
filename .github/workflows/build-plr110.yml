@@ -10,34 +10,40 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, arm64]
+    env:
+      TOOLCHAIN_PATH: /root/.rustup/toolchains/stable-aarch64-unknown-linux-gnu/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install toolchain
+      - name: Toolchain check
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu make clang lld llvm
-          rustup target add aarch64-unknown-none
+          export PATH="$TOOLCHAIN_PATH"
           aarch64-linux-gnu-gcc --version | head -1
+          clang --version | head -1
+          rustc --version
           cargo --version
+          python3 --version
 
       - name: Build AGE firmware (plr110, failover)
         run: |
+          export PATH="$TOOLCHAIN_PATH"
           make PLATFORM=plr110 AGE_FAILOVER=1 -j"$(nproc)" all
           make PLATFORM=plr110 AGE_FAILOVER=1 verify
 
       - name: Repack boot image
         run: |
+          export PATH="$TOOLCHAIN_PATH"
           make PLATFORM=plr110 AGE_FAILOVER=1 unsigned-boot \
             BOOT_TEMPLATE=dist/plr110/boot_a_stock.img \
             BOOT_OUTPUT=dist/plr110/boot_age_failover.img
 
       - name: Build XOX module and age_bridge
         run: |
+          export PATH="$TOOLCHAIN_PATH"
           make -C examples/xox/minimal
           python3 scripts/xox4_tool.py verify examples/xox/minimal/module.xox
-          aarch64-linux-gnu-gcc -static -O2 -Iinclude -o age_bridge host/age-ring/age_bridge.c
+          aarch64-linux-gnu-gcc -static -O2 -D_GNU_SOURCE -Iinclude -o age_bridge host/age-ring/age_bridge.c
 
       - name: Package
         run: |

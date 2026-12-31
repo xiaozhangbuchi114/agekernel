@@ -1,0 +1,143 @@
+name: lkm-build
+
+# Builds age_ring_map.ko for 5.4/5.10/5.15/6.6/6.12/6.18. GKI versions use the
+# same prebuilt DDK container flow as android-paradise (only the external
+# module, no vmlinux build). 5.4 has no DDK image and builds from the
+# android11-5.4 kernel tree in a separate job.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/lkm-build.yml'
+      - 'host/linux-*/ringmap/**'
+
+permissions:
+  contents: read
+
+jobs:
+  ddk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: age_ring_map_5.10
+            kmi: android12-5.10
+          - name: age_ring_map_5.15
+            kmi: android13-5.15
+          - name: age_ring_map_6.6
+            kmi: android15-6.6
+          - name: age_ring_map_6.12
+            kmi: android16-6.12
+          - name: age_ring_map_6.18
+            kmi: android17-6.18
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /usr/local/swift /opt/hostedtoolcache/CodeQL || true
+          docker image prune --all --force
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Pull and start DDK container
+        run: |
+          DDK_IMAGE="ghcr.io/ylarod/ddk:${{ matrix.kmi }}-20260828"
+          docker pull "$DDK_IMAGE"
+          docker run --detach --name ddk --privileged \
+            --volume "$GITHUB_WORKSPACE:/github/workspace" \
+            --workdir /github/workspace \
+            "$DDK_IMAGE" sleep infinity
+
+      - name: Build ringmap module
+        run: |
+          docker exec ddk bash -euo pipefail -c '
+            if [ -f "$KERNEL_SRC/.config" ]; then
+              sed -i "s/CONFIG_DEBUG_INFO_BTF=y/CONFIG_DEBUG_INFO_BTF=n/g" "$KERNEL_SRC/.config"
+            fi
+            make -C "$KERNEL_SRC" M=/github/workspace/host/linux-6.6/ringmap \
+              ARCH=arm64 LLVM=1 CONFIG_DEBUG_INFO_BTF=n modules
+          '
+          mkdir -p artifacts
+          cp host/linux-6.6/ringmap/age_ring_map.ko \
+            "artifacts/${{ matrix.name }}.ko"
+          ls -l "artifacts/${{ matrix.name }}.ko"
+          strings -a "artifacts/${{ matrix.name }}.ko" | \
+            grep -m2 'vermagic=' || true
+
+      - name: Upload module
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: artifacts/${{ matrix.name }}.ko
+          if-no-files-found: error
+
+      - name: Clean up DDK container
+        if: always()
+        run: docker rm --force ddk || true
+
+  build-5_4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /usr/local/swift /opt/hostedtoolcache/CodeQL || true
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev \
+            make rsync libdw-dev dwarves zstd gcc-aarch64-linux-gnu
+
+      - name: Fetch kernel android11-5.4
+        run: |
+          git clone --depth=1 --branch android11-5.4 \
+            https://android.googlesource.com/kernel/common kernel
+
+      - name: Configure kernel
+        run: |
+          if [ -f kernel/arch/arm64/configs/gki_defconfig ]; then
+            make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- gki_defconfig
+          else
+            make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          fi
+          kernel/scripts/config --file kernel/.config \
+            -e MODULES -e MODVERSIONS \
+            -d TRIM_UNUSED_KSYMS -d UNUSED_KSYMS_WHITELIST || true
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" modules_prepare
+
+      - name: Build vmlinux for Module.symvers
+        run: |
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            -j"$(nproc)" vmlinux
+          if [ ! -s kernel/Module.symvers ] && [ -s kernel/vmlinux.symvers ]; then
+            cp kernel/vmlinux.symvers kernel/Module.symvers
+          fi
+          test -s kernel/Module.symvers || { echo 'no Module.symvers' >&2; exit 1; }
+          wc -l kernel/Module.symvers
+
+      - name: Build ringmap module
+        run: |
+          make -C kernel M="$PWD/host/linux-6.6/ringmap" \
+            ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" modules
+          mkdir -p artifacts
+          cp host/linux-6.6/ringmap/age_ring_map.ko artifacts/age_ring_map_5.4.ko
+          ls -l artifacts/age_ring_map_5.4.ko
+          strings -a artifacts/age_ring_map_5.4.ko | \
+            grep -m2 'vermagic=' || true
+
+      - name: Upload module
+        uses: actions/upload-artifact@v4
+        with:
+          name: age_ring_map_5.4
+          path: artifacts/age_ring_map_5.4.ko
+          if-no-files-found: error

@@ -1,4 +1,6 @@
 #include "age/resident.h"
+#include "age/direct_mailbox.h"
+#include "age/kernel_anchors.h"
 #include "age/mmu.h"
 #include "age/psci.h"
 #include "age/spinlock.h"
@@ -40,6 +42,14 @@ extern uint8_t age_runtime_text_end[];
 extern uint8_t age_resident_stack_start[];
 extern uint8_t age_resident_stack_end[];
 extern uint8_t age_resident_exception_stack_start[];
+extern const struct age_kernel_profile age_embedded_kernel_profile
+    __attribute__((weak));
+extern const struct age_kernel_anchors age_embedded_kernel_anchors
+    __attribute__((weak));
+
+static const struct age_kernel_profile *age_resident_embedded_profile;
+static const struct age_kernel_anchors *age_resident_embedded_anchors;
+static uint64_t age_resident_next_profile_resolve;
 
 static struct age_resident age_resident_state;
 struct age_resident_execution *volatile
@@ -1608,6 +1618,132 @@ static age_status_t age_resident_dispatch(struct age_resident *resident,
     return status;
 }
 
+static age_status_t age_resident_direct_read(
+    void *context,
+    uint64_t root_physical,
+    uint64_t virtual_address,
+    void *buffer,
+    size_t size)
+{
+    struct age_resident *resident = context;
+
+    if (!resident || !resident->trace_initialized || !root_physical ||
+        (!buffer && size))
+        return AGE_EINVAL;
+    return age_trace_read_virtual(&resident->trace, NULL, root_physical,
+                                   virtual_address, buffer, size);
+}
+
+static age_status_t age_resident_direct_write(
+    void *context,
+    uint64_t root_physical,
+    uint64_t virtual_address,
+    const void *buffer,
+    size_t size)
+{
+    struct age_resident *resident = context;
+
+    if (!resident || !resident->trace_initialized || !root_physical ||
+        (!buffer && size))
+        return AGE_EINVAL;
+    return age_trace_write_virtual(&resident->trace, NULL, root_physical,
+                                    virtual_address, buffer, size);
+}
+
+static age_status_t age_resident_direct_dispatch(
+    void *context,
+    uint32_t opcode,
+    const void *request,
+    size_t request_size,
+    void *response,
+    size_t response_capacity,
+    size_t *response_size)
+{
+    struct age_resident *resident = context;
+    uint8_t *previous;
+    uint32_t actual = 0;
+    age_status_t status;
+
+    if (!resident || !request || !response || !response_size ||
+        request != response || request_size > AGE_IPC_CONTROL_DATA_SIZE ||
+        response_capacity > AGE_IPC_CONTROL_DATA_SIZE)
+        return AGE_EINVAL;
+    *response_size = 0;
+    previous = age_resident_control_buffer;
+    age_resident_control_buffer = (uint8_t *)(uintptr_t)request;
+    status = age_resident_dispatch(resident, opcode, (uint32_t)request_size,
+                                    (uint32_t)response_capacity, &actual);
+    if (status == AGE_OK && actual > response_capacity) {
+        status = AGE_ENOSPC;
+        actual = 0;
+    }
+    age_resident_control_buffer = previous;
+    if (status == AGE_OK)
+        *response_size = actual;
+    return status;
+}
+
+static bool age_resident_try_resolve_profile(struct age_resident *resident)
+{
+    struct age_kernel_profile relocated;
+    uint64_t now;
+    age_status_t status;
+
+    if (!resident || resident->kernel_profile_loaded)
+        return resident && resident->kernel_profile_loaded;
+    if (!age_resident_embedded_profile || !age_resident_embedded_anchors)
+        return false;
+    now = age_resident_time_ns(resident);
+    if (now < age_resident_next_profile_resolve)
+        return false;
+    age_resident_next_profile_resolve =
+        age_resident_add_u64(now, 1000000000ULL);
+    status = age_kernel_anchors_relocate(
+        age_resident_embedded_profile, age_resident_embedded_anchors,
+        age_resident_phys_read, resident, &relocated);
+    if (status != AGE_OK)
+        return false;
+    status = age_resident_kernel_profile_install(resident, &relocated);
+    if (status != AGE_OK)
+        return false;
+    age_resident_embedded_profile = NULL;
+    age_resident_embedded_anchors = NULL;
+    return true;
+}
+
+static void age_resident_direct_poll(struct age_resident *resident)
+{
+    struct age_direct_mailbox_context context;
+    uint8_t *buffer;
+
+    if (!resident || !resident->ipc)
+        return;
+    if (!resident->kernel_profile_loaded ||
+        !resident->trace_initialized) {
+        if (!age_resident_try_resolve_profile(resident))
+            return;
+    }
+    if (!resident->trace_initialized)
+        return;
+    buffer = (uint8_t *)(uintptr_t)resident->ipc->control_data;
+    age_resident_zero(&context, sizeof(context));
+    context.profile = &resident->kernel_profile;
+    context.phys_read = age_resident_phys_read;
+    context.phys_context = resident;
+    context.read_virtual = age_resident_direct_read;
+    context.write_virtual = age_resident_direct_write;
+    context.virtual_context = resident;
+    context.dispatch = age_resident_direct_dispatch;
+    context.dispatch_context = resident;
+    context.request_buffer = buffer;
+    context.response_buffer = buffer;
+    context.request_capacity = AGE_IPC_CONTROL_DATA_SIZE;
+    context.response_capacity = AGE_IPC_CONTROL_DATA_SIZE;
+    context.task_comm = AGE_DIRECT_TASK_COMM;
+    context.mailbox_va = AGE_DIRECT_MAILBOX_VA;
+    (void)age_direct_mailbox_poll(&context);
+}
+
 static void age_resident_control(struct age_resident *resident)
 {
     volatile struct age_ipc_mailbox *mailbox = &resident->ipc->control;
@@ -1925,6 +2061,14 @@ static age_status_t age_resident_initialize(struct age_resident *resident,
                                      &resident->loader);
     if (status != AGE_OK)
         return status;
+    if (&age_embedded_kernel_profile && &age_embedded_kernel_anchors) {
+        age_resident_embedded_profile = &age_embedded_kernel_profile;
+        age_resident_embedded_anchors = &age_embedded_kernel_anchors;
+        age_resident_next_profile_resolve = 0;
+    } else if (&age_embedded_kernel_profile) {
+        (void)age_resident_kernel_profile_install(
+            resident, &age_embedded_kernel_profile);
+    }
     resident->watchdog_deadline = age_resident_add_u64(
         age_resident_time_ns(resident),
         AGE_RESIDENT_WATCHDOG_PERIOD_NS);
@@ -1964,6 +2108,7 @@ void age_resident_run(uint64_t mpidr, uint32_t psci_conduit)
                 (void)age_xox_loader_tick(resident->loader);
             (void)age_core_watchdog_poll(resident->core);
             age_resident_memory_health(resident);
+            age_resident_direct_poll(resident);
             resident->watchdog_deadline = age_resident_add_u64(
                 now, AGE_RESIDENT_WATCHDOG_PERIOD_NS);
         }

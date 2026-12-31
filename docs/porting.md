@@ -173,9 +173,25 @@ adb shell su -c 'dmesg | grep -i arrog'    # 或看 AGE 日志
 
 ---
 
-## 7. LKM：把 IPC 窗口映射给用户态
+## 7. 控制通道：LKM 与 SA（Standalone）
 
-`host/linux-6.12/ringmap/age_ring_map.c` 只做一件事：让 root 进程 mmap AGE 的 IPC 窗口。移植要点：
+AGE 支持两种控制通道，二者可以同时使用：
+
+- **LKM**：加载 `age_ring_map.ko`，由它把 AGE 的 IPC 物理窗口映射给 root 进程。
+- **SA（Standalone）**：不加载任何内核模块，用户态进程映射匿名 mailbox 页，由 AGE 通过任务遍历和页表转换直接访问。该通道需要内嵌匹配内核的 `kernel_profile` 和可选 KASLR `KERNEL_ANCHORS`。
+
+`age_bridge` 通过环境变量 `AGE_MODE` 或命令行 `--mode` 选择模式：
+
+```bash
+AGE_MODE=lkm  /data/local/tmp/age_bridge status   # 只走 LKM
+AGE_MODE=sa   /data/local/tmp/age_bridge status   # 只走 SA（Standalone）
+AGE_MODE=auto /data/local/tmp/age_bridge status   # 默认：优先 SA，SA 不可用时用 LKM
+/data/local/tmp/age_bridge --mode sa status
+```
+
+`status` 输出会带 `mode=SA` 或 `mode=LKM`。APK 不再提供手动模式选择：连接时优先尝试 SA，SA 不可用时才自动加载并切换到对应内核版本的 LKM（5系/6系模块内置于 APK）；首页在「AGE 运行中」右侧显示当前实际模式。
+
+LKM 模式下，`host/linux-6.12/ringmap/age_ring_map.c` 只做一件事：让 root 进程 mmap AGE 的 IPC 窗口。移植要点：
 
 | 项 | 取值 |
 |---|---|
@@ -203,6 +219,43 @@ adb shell su -c 'cat /proc/devices | grep 233'             # 233 上应有名字
 ```
 
 模块在 `init` 末尾会做自我隐藏：摘出模块链表与 `/sys/module`，所以 `/proc/modules`、`/proc/kallsyms`、`/sys/module` 都查不到它；代价是**不能 rmmod**，改代码后要重启。
+
+### SA（Standalone）模式
+
+`age_direct_mailbox` 实现 SA 模式：
+
+- 用户态 `age_bridge` 在 `AGE_DIRECT_MAILBOX_VA` 映射一个匿名页，并把进程名设为 `age_direct`。
+- AGE 使用内嵌的 kernel profile 遍历 `init_task` 找到该进程，取其 `mm->pgd`，通过目标进程页表把 mailbox 的虚拟地址转换成物理页，再直接读写 mailbox 和请求/响应缓冲区。
+- SA 和 LKM 两种模式都保留；`auto` 下优先 SA，SA 不可用时才使用 LKM。
+
+SA 通道要求把对应内核的 256 字节 profile 内嵌进固件：
+
+```bash
+python3 scripts/make_kernel_profile.py --vmlinux /path/to/vmlinux \
+    --btf-json /path/to/vmlinux.btf.json \
+    --physical-end 0x100000000 \
+    --kernel-root-pa 0x... --page-offset 0x... \
+    --kernel-phys-base 0xA8000000 \
+    --anchors-output /tmp/age-anchors.bin \
+    --output /tmp/age-profile.bin
+
+make PLATFORM=plr110 \
+    KERNEL_PROFILE=/tmp/age-profile.bin \
+    KERNEL_ANCHORS=/tmp/age-anchors.bin \
+    inner_shell.bin
+```
+
+profile 必须与启动内核完全匹配；未提供 `KERNEL_PROFILE` 时SA 通道保持关闭，仍走 LKM 路径。
+
+### KASLR 运行时重定位
+
+如果内核启用了 KASLR，静态 profile 中的 `init_task_va`、`kimage_voffset`、`page_offset` 等地址会在启动后失效。打开 `--anchors-output` 会生成一个 128 字节的 anchor 描述（同时内嵌在固件中）：
+
+- `kimage_voffset` 符号位置：resident 读取运行时 `kimage_voffset` 变量，恢复内核镜像虚拟地址随机偏移；
+- `memstart_addr` 符号位置：存在时读取运行时线性映射偏移，重定位 `page_offset`；
+- `text_link_va` 与 `kernel_phys_base`：用于计算 kernel image 的物理位置；可选 `--kernel-phys-scan-start/end` 在预期基址失败时按 2 MiB 对齐扫描。
+
+resident 不会直接使用静态 profile：它先在物理内存中验证锚点，重定位一份 profile 副本，并通过 `init_task` 任务链表探测校验后才启用SA 通道。任一校验失败都会保持 profile 未安装状态并继续回退 LKM，避免用错误地址访问内核内存。未内嵌 anchor 时保持旧的静态 profile 行为。
 
 ---
 

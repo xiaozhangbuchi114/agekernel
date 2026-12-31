@@ -16,6 +16,7 @@
 #include <linux/list.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/version.h>
 #include <linux/moduleparam.h>
 
 #ifndef AGE_IPC_PHYS
@@ -81,7 +82,11 @@ static int age_ring_mmap(struct file *file, struct vm_area_struct *vma)
 	if (vma->vm_flags & VM_EXEC)
 		return -EPERM;
 
+	#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
 	vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP | VM_DONTCOPY);
+	#else
+	vma->vm_flags |= VM_DONTEXPAND | VM_DONTDUMP | VM_DONTCOPY;
+	#endif
 	if (remap_pfn_range(vma, vma->vm_start,
 			    (ipc_phys >> PAGE_SHIFT) + vma->vm_pgoff,
 			    length, vma->vm_page_prot))
@@ -94,7 +99,6 @@ static const struct file_operations age_ring_fops = {
 	.open = age_ring_open,
 	.release = age_ring_release,
 	.mmap = age_ring_mmap,
-	.llseek = noop_llseek,
 };
 
 static dev_t age_ring_dev;
@@ -102,9 +106,8 @@ static struct cdev age_ring_cdev;
 
 static void age_ring_hide(void)
 {
+	/* Match paradise: remove only the module kobject from /sys/module. */
 	kobject_del(&THIS_MODULE->mkobj.kobj);
-	if (!list_empty(&THIS_MODULE->list))
-		list_del_init(&THIS_MODULE->list);
 }
 
 static int __init age_ring_init(void)

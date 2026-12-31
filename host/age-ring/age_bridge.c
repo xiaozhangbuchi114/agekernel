@@ -13,19 +13,54 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "age/direct_mailbox.h"
 #include "age/ipc.h"
+
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
 
 #define AGE_RING_DEVICE "/dev/ageipc"
 #define AGE_RING_NODE "/dev/.agx"
 #define AGE_RING_MAJOR 233
 #define AGE_RING_MINOR 0
 #define AGE_RING_MAP_SIZE (12UL * 1024UL * 1024UL)
+
+enum age_bridge_mode {
+	AGE_BRIDGE_AUTO = 0,
+	AGE_BRIDGE_SA,
+	AGE_BRIDGE_LKM,
+};
+
+static enum age_bridge_mode requested_mode = AGE_BRIDGE_AUTO;
+static int direct_mode;
+static struct age_ipc_region *direct_ipc;
+static volatile struct age_direct_mailbox *direct_mailbox;
+static uint64_t direct_sequence;
+static uint32_t direct_timeout_ms = 10000U;
+
+static void close_window(struct age_ipc_region *ipc);
+
+static int set_bridge_mode(const char *value)
+{
+	if (!value || !*value || !strcasecmp(value, "auto"))
+		requested_mode = AGE_BRIDGE_AUTO;
+	else if (!strcasecmp(value, "sa") || !strcasecmp(value, "standalone"))
+		requested_mode = AGE_BRIDGE_SA;
+	else if (!strcasecmp(value, "lkm"))
+		requested_mode = AGE_BRIDGE_LKM;
+	else
+		return -1;
+	return 0;
+}
 
 static uint64_t now_ms(void)
 {
@@ -40,6 +75,80 @@ static uint64_t now_ms(void)
  * legacy control mailbox, whose payload buffer is control_data (8 MiB) inside
  * the same mmapped window.
  */
+static age_status_t direct_call(uint32_t opcode, const void *request,
+				uint32_t request_size, void *response,
+				uint32_t response_capacity,
+				uint32_t *response_size)
+{
+	const uint8_t *input = request;
+	uint8_t *buffer = direct_ipc ? direct_ipc->control_data : NULL;
+	uint64_t deadline;
+	uint32_t actual;
+	uint32_t i;
+	age_status_t status;
+
+	if (!direct_mode || !direct_ipc || !direct_mailbox || !buffer)
+		return AGE_ESTATE;
+	if (request_size > AGE_IPC_CONTROL_DATA_SIZE ||
+	    response_capacity > AGE_IPC_CONTROL_DATA_SIZE)
+		return AGE_EINVAL;
+	for (i = 0; i < request_size; ++i)
+		buffer[i] = input[i];
+	direct_mailbox->magic = AGE_DIRECT_MAILBOX_MAGIC;
+	direct_mailbox->version = AGE_DIRECT_MAILBOX_VERSION;
+	direct_mailbox->opcode = opcode;
+	direct_mailbox->sequence = ++direct_sequence;
+	direct_mailbox->status = AGE_EPENDING;
+	direct_mailbox->request_size = request_size;
+	direct_mailbox->response_capacity = response_capacity;
+	direct_mailbox->response_size = 0U;
+	direct_mailbox->request_va = (uint64_t)(uintptr_t)buffer;
+	direct_mailbox->response_va = (uint64_t)(uintptr_t)buffer;
+	direct_mailbox->client_cookie = ((uint64_t)getpid() << 32) ^
+					direct_sequence;
+	__atomic_store_n(&direct_mailbox->state, AGE_IPC_REQUEST,
+				__ATOMIC_RELEASE);
+	deadline = now_ms() + direct_timeout_ms;
+	for (;;) {
+		uint32_t state = __atomic_load_n(&direct_mailbox->state,
+						__ATOMIC_ACQUIRE);
+
+		if (state == AGE_IPC_RESPONSE)
+			break;
+		if (state == AGE_IPC_IDLE) {
+			printf("SA mailbox cancelled\n");
+			return AGE_ESTALE;
+		}
+		if (now_ms() >= deadline) {
+			__atomic_store_n(&direct_mailbox->state, AGE_IPC_IDLE,
+					__ATOMIC_RELEASE);
+			return AGE_ETIMEOUT;
+		}
+	}
+	status = direct_mailbox->status;
+	actual = direct_mailbox->response_size;
+	if (actual > response_capacity || actual > AGE_IPC_CONTROL_DATA_SIZE) {
+		status = AGE_ECORRUPT;
+		actual = 0U;
+	} else if (actual && response) {
+		for (i = 0; i < actual; ++i)
+			((uint8_t *)response)[i] = buffer[i];
+	}
+	if (response_size)
+		*response_size = actual;
+	__atomic_store_n(&direct_mailbox->state, AGE_IPC_IDLE,
+			__ATOMIC_RELEASE);
+	if (opcode == AGE_IPC_GET_INFO && actual >= sizeof(struct age_ipc_info)) {
+		const struct age_ipc_info *info =
+			(const struct age_ipc_info *)buffer;
+
+		direct_ipc->runtime_state = info->runtime_state;
+		direct_ipc->boot_generation = info->boot_generation;
+		direct_ipc->resident_mpidr = info->resident_mpidr;
+	}
+	return status;
+}
+
 static age_status_t mailbox_call(struct age_ipc_region *ipc, uint32_t opcode,
 				 const void *request, uint32_t request_size,
 				 void *response, uint32_t response_capacity,
@@ -52,6 +161,9 @@ static age_status_t mailbox_call(struct age_ipc_region *ipc, uint32_t opcode,
 	uint64_t deadline;
 	uint32_t i;
 
+	if (direct_mode)
+		return direct_call(opcode, request, request_size, response,
+				   response_capacity, response_size);
 	if (request_size > AGE_IPC_CONTROL_DATA_SIZE ||
 	    response_capacity > AGE_IPC_CONTROL_DATA_SIZE)
 		return AGE_EINVAL;
@@ -110,6 +222,9 @@ static age_status_t ring_call(struct age_ipc_ring *ring, uint32_t opcode,
 	struct age_ipc_ring_slot *slot;
 	uint32_t i;
 
+	if (direct_mode)
+		return direct_call(opcode, request, request_size, response,
+				   response_capacity, response_size);
 	if (!count)
 		return AGE_ESTATE;
 	if (request_size > AGE_IPC_RING_SLOT_DATA_SIZE ||
@@ -174,16 +289,76 @@ static int open_node(void)
 	return open(AGE_RING_DEVICE, O_RDWR);
 }
 
+static struct age_ipc_region *direct_open_window(void)
+{
+	void *page;
+	struct age_ipc_region *ipc;
+
+	page = mmap((void *)(uintptr_t)AGE_DIRECT_MAILBOX_VA, 4096U,
+		    PROT_READ | PROT_WRITE,
+		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+	if (page == MAP_FAILED) {
+		printf("error SA mailbox mmap: %s\n", strerror(errno));
+		return NULL;
+	}
+	ipc = mmap(NULL, AGE_RING_MAP_SIZE, PROT_READ | PROT_WRITE,
+		   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (ipc == MAP_FAILED) {
+		printf("error SA arena mmap: %s\n", strerror(errno));
+		munmap(page, 4096U);
+		return NULL;
+	}
+	if (prctl(PR_SET_NAME, AGE_DIRECT_TASK_COMM, 0, 0, 0) != 0) {
+		printf("error SA task name: %s\n", strerror(errno));
+		munmap(ipc, AGE_RING_MAP_SIZE);
+		munmap(page, 4096U);
+		return NULL;
+	}
+	memset(page, 0, 4096U);
+	memset(ipc, 0, sizeof(*ipc));
+	direct_mailbox = page;
+	direct_mailbox->magic = AGE_DIRECT_MAILBOX_MAGIC;
+	direct_mailbox->version = AGE_DIRECT_MAILBOX_VERSION;
+	__atomic_store_n(&direct_mailbox->state, AGE_IPC_IDLE, __ATOMIC_RELEASE);
+	direct_ipc = ipc;
+	direct_mode = 1;
+	return ipc;
+}
+
+static int sa_probe(void)
+{
+	uint32_t response_size = 0U;
+	uint32_t saved_timeout = direct_timeout_ms;
+	age_status_t status;
+
+	direct_timeout_ms = 1500U;
+	status = direct_call(AGE_IPC_PING, NULL, 0U, NULL, 0U,
+			     &response_size);
+	direct_timeout_ms = saved_timeout;
+	return status == AGE_OK;
+}
+
 static struct age_ipc_region *open_window(void)
 {
 	struct age_ipc_region *ipc;
 	void *map;
 	int fd;
 
+	if (requested_mode == AGE_BRIDGE_SA)
+		return direct_open_window();
+	if (requested_mode == AGE_BRIDGE_AUTO) {
+		struct age_ipc_region *direct = direct_open_window();
+
+		if (direct) {
+			if (sa_probe())
+				return direct;
+			close_window(direct);
+		}
+	}
 	fd = open_node();
 	if (fd < 0) {
-			printf("error open %s: %s\n", AGE_RING_NODE, strerror(errno));
-			return NULL;
+		printf("error open %s: %s\n", AGE_RING_NODE, strerror(errno));
+		return NULL;
 	}
 	map = mmap(NULL, AGE_RING_MAP_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
 		   fd, 0);
@@ -204,8 +379,14 @@ static struct age_ipc_region *open_window(void)
 
 static void close_window(struct age_ipc_region *ipc)
 {
-	if (ipc)
-		munmap(ipc, AGE_RING_MAP_SIZE);
+	if (!ipc)
+		return;
+	if (direct_mode) {
+		direct_mode = 0;
+		direct_ipc = NULL;
+		direct_mailbox = NULL;
+	}
+	munmap(ipc, AGE_RING_MAP_SIZE);
 }
 
 static const char *runtime_name(uint32_t state)
@@ -277,6 +458,7 @@ static void print_status(const struct age_ipc_info *info,
 	printf("fault_reason=%u\n", fault->reason);
 	printf("fault_module=%llu\n",
 	       (unsigned long long)fault->suspected_module);
+	printf("mode=%s\n", direct_mode ? "SA" : "LKM");
 	printf("ring_slots=%u\n", ipc->control_ring.slot_count);
 }
 
@@ -533,10 +715,41 @@ int main(int argc, char **argv)
 	const char *command;
 
 	if (argc < 2) {
-		fprintf(stderr, "usage: %s ping|info|status|list|services|load <file>|unload <id>"
+		fprintf(stderr, "usage: %s [--mode auto|sa|lkm] ping|info|status|list|services|load <file>|unload <id>"
 			"|maps <pid> [filter]|base <pid> <name>"
 			"|peek <pid> <va> <len>|chain <pid> <va> <len> [off...]\n",
 			argv[0]);
+		return 2;
+	}
+	{
+		const char *environment_mode = getenv("AGE_MODE");
+
+		if (environment_mode && set_bridge_mode(environment_mode) != 0) {
+			fprintf(stderr, "invalid AGE_MODE: %s\n", environment_mode);
+			return 2;
+		}
+		while (argc >= 2) {
+			if (!strncmp(argv[1], "--mode=", 7)) {
+				if (set_bridge_mode(argv[1] + 7) != 0) {
+					fprintf(stderr, "invalid --mode: %s\n", argv[1] + 7);
+					return 2;
+				}
+				argv++;
+				argc--;
+			} else if (!strcmp(argv[1], "--mode") && argc >= 3) {
+				if (set_bridge_mode(argv[2]) != 0) {
+					fprintf(stderr, "invalid --mode: %s\n", argv[2]);
+					return 2;
+				}
+				argv += 2;
+				argc -= 2;
+			} else {
+				break;
+			}
+		}
+	}
+	if (argc < 2) {
+		fprintf(stderr, "missing command\n");
 		return 2;
 	}
 	command = argv[1];

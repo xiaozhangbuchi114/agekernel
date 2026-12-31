@@ -1,5 +1,8 @@
 package dev.age.controller;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -10,6 +13,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
@@ -299,6 +303,78 @@ final class Ui {
         item.animate().alpha(1f).translationY(0f)
                 .setStartDelay(Math.min(index, 8) * 28L)
                 .setDuration(200).setInterpolator(EMPHASIZED).start();
+    }
+
+    /** Expand a container from zero height to its measured height with a fade in. */
+    void animateExpand(View view, Runnable endAction) {
+        if (view == null) {
+            if (endAction != null) endAction.run();
+            return;
+        }
+        View parent = view.getParent() instanceof View ? (View) view.getParent() : null;
+        int width = parent != null ? parent.getWidth() : view.getWidth();
+        if (width <= 0) {
+            if (endAction != null) endAction.run();
+            return;
+        }
+        view.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int targetHeight = view.getMeasuredHeight();
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        params.height = 0;
+        view.setLayoutParams(params);
+        view.setAlpha(0f);
+        ValueAnimator animator = ValueAnimator.ofInt(0, targetHeight);
+        animator.setDuration(260);
+        animator.setInterpolator(EMPHASIZED);
+        animator.addUpdateListener(animation -> {
+            params.height = (Integer) animation.getAnimatedValue();
+            view.setLayoutParams(params);
+            view.setAlpha(animation.getAnimatedFraction());
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                params.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                view.setLayoutParams(params);
+                view.setAlpha(1f);
+                if (endAction != null) endAction.run();
+            }
+        });
+        animator.start();
+    }
+
+    /** Collapse a container from its current height to zero with a fade out. */
+    void animateCollapse(View view, Runnable endAction) {
+        if (view == null) {
+            if (endAction != null) endAction.run();
+            return;
+        }
+        int startHeight = view.getHeight();
+        if (startHeight <= 0) {
+            if (endAction != null) endAction.run();
+            return;
+        }
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        ValueAnimator animator = ValueAnimator.ofInt(startHeight, 0);
+        animator.setDuration(200);
+        animator.setInterpolator(EMPHASIZED);
+        animator.addUpdateListener(animation -> {
+            params.height = (Integer) animation.getAnimatedValue();
+            view.setLayoutParams(params);
+            view.setAlpha(1f - animation.getAnimatedFraction());
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                params.height = 0;
+                view.setLayoutParams(params);
+                view.setAlpha(0f);
+                if (endAction != null) endAction.run();
+            }
+        });
+        animator.start();
     }
 
     /** Text button: primary foreground, transparent background, M3 TextButton style. */

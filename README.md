@@ -114,6 +114,48 @@ if (event == AGE_XOX_START || event == AGE_XOX_TICK)
 
 ---
 
+## 提交 XOX 模块
+
+开源模块列表由独立的 Gitee 仓库 [su-qiufeng/age-xox](https://gitee.com/su-qiufeng/age-xox) 维护；APK 的「模块 → 开源模块」会读取其中的 `modules.json`。提交一个新模块不需要修改 AGE 核心：
+
+1. 按 [docs/xox-api.md](docs/xox-api.md) 实现模块，并参考 `examples/xox/minimal` 构建 `.xox` 镜像。
+2. 校验镜像并计算元数据：
+
+```bash
+python3 scripts/xox4_tool.py verify module.xox
+wc -c < module.xox
+sha256sum module.xox
+```
+
+3. 在 `su-qiufeng/age-xox` 仓库中添加文件：
+
+```text
+modules/<id>.xox
+```
+
+4. 在 `modules.json` 的 `modules` 数组中追加条目，例如：
+
+```json
+{
+  "id": "example",
+  "name": "example.demo",
+  "title": "Example Demo",
+  "description": "Short description of the module.",
+  "version": "1.0.0",
+  "file": "example.xox",
+  "size": 12345,
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "url": "https://gitee.com/su-qiufeng/age-xox/releases/download/v1.0.0/example.xox"
+}
+```
+
+其中 `name` 是模块 manifest 的模块名，`size` 和 `sha256` 必须与实际 `.xox` 文件一致，APK 下载后会校验这两项。
+
+5. 在 `age-xox` 仓库创建 Release 并直接上传 `.xox` 文件（不要打包成 zip），使 `url` 指向该 Release 附件；同时在 `modules/` 目录保留同名文件，作为 Gitee Contents API 的下载回退。
+6. 向 `su-qiufeng/age-xox` 提交 Pull Request；合并后 APK 刷新开源模块列表即可看到新模块。
+
+---
+
 ## 控制平面
 
 控制窗口 12 MiB：

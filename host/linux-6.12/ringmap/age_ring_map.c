@@ -79,26 +79,15 @@ static const struct file_operations age_ring_fops = {
 	.open = age_ring_open,
 	.release = age_ring_release,
 	.mmap = age_ring_mmap,
-	.llseek = noop_llseek,
 };
 
 static dev_t age_ring_dev;
 static struct cdev age_ring_cdev;
 
-/*
- * Hide the module itself, adding another layer like paradise:
- *   - kobject_del removes /sys/module/age_ring_map;
- *   - list_del_init(&THIS_MODULE->list) removes the module from the module
- *     list; /proc/modules and module symbols in /proc/kallsyms both walk that
- *     list and also become invisible.
- * Side effect: the module can no longer be rmmod'ed; iteration requires a
- * reboot.
- */
 static void age_ring_hide(void)
 {
+	/* Match paradise: remove only the module kobject from /sys/module. */
 	kobject_del(&THIS_MODULE->mkobj.kobj);
-	if (!list_empty(&THIS_MODULE->list))
-		list_del_init(&THIS_MODULE->list);
 }
 
 static int __init age_ring_init(void)

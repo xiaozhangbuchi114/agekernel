@@ -4,10 +4,13 @@ import android.content.Context;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -26,6 +29,12 @@ import java.util.concurrent.TimeUnit;
 final class AgeBridge {
     static final String DEVICE_PATH = "/data/local/tmp/age_bridge";
     static final String RINGMAP_ASSET = "age_ring_map.ko";
+    static final String RINGMAP_ASSET_54 = "age_ring_map_5.4.ko";
+    static final String RINGMAP_ASSET_510 = "age_ring_map_5.10.ko";
+    static final String RINGMAP_ASSET_515 = "age_ring_map_5.15.ko";
+    static final String RINGMAP_ASSET_66 = "age_ring_map_6.6.ko";
+    static final String RINGMAP_ASSET_612 = "age_ring_map_6.12.ko";
+    static final String RINGMAP_ASSET_618 = "age_ring_map_6.18.ko";
     static final String RINGMAP_PATH = "/data/local/tmp/age/age_ring_map.ko";
     private static final int TIMEOUT_SECONDS = 20;
 
@@ -103,9 +112,81 @@ final class AgeBridge {
     }
 
     private final Context context;
+    private String kernelReleaseCache;
+    private String mode = "auto";
+    private boolean useSa;
 
     AgeBridge(Context context) {
         this.context = context;
+    }
+
+    void resetSa() {
+        useSa = false;
+    }
+
+    void useSaMode() {
+        useSa = true;
+    }
+
+    boolean usingSa() {
+        return useSa;
+    }
+
+    void setModeAuto() {
+        mode = "auto";
+    }
+
+    void setModeFromStatus(String statusMode) {
+        if ("SA".equals(statusMode)) {
+            mode = "sa";
+        } else if ("LKM".equals(statusMode)) {
+            mode = "lkm";
+        } else {
+            mode = "auto";
+        }
+    }
+
+    private String bridgeCommand(String arguments) {
+        return "AGE_MODE=" + mode + " " + DEVICE_PATH + " " + arguments;
+    }
+
+    private String kernelRelease() {
+        if (kernelReleaseCache == null) {
+            Result result = su("uname -r");
+            String output = result.output == null ? "" : result.output.trim();
+            int newline = output.indexOf('\n');
+            if (newline >= 0) {
+                output = output.substring(0, newline).trim();
+            }
+            if (output.isEmpty()) {
+                output = String.valueOf(System.getProperty("os.version", ""));
+            }
+            kernelReleaseCache = output.trim();
+        }
+        return kernelReleaseCache;
+    }
+
+    private String ringMapAssetName() {
+        String release = kernelRelease();
+        if (release.startsWith("5.4.")) {
+            return RINGMAP_ASSET_54;
+        }
+        if (release.startsWith("5.10.")) {
+            return RINGMAP_ASSET_510;
+        }
+        if (release.startsWith("5.15.")) {
+            return RINGMAP_ASSET_515;
+        }
+        if (release.startsWith("6.6.")) {
+            return RINGMAP_ASSET_66;
+        }
+        if (release.startsWith("6.12.")) {
+            return RINGMAP_ASSET_612;
+        }
+        if (release.startsWith("6.18.")) {
+            return RINGMAP_ASSET_618;
+        }
+        return null;
     }
 
     /** Whether root is available (KernelSU / Magisk must grant it first). */
@@ -135,31 +216,173 @@ final class AgeBridge {
         if (!result.ok()) {
             throw new IOException(result.output.trim());
         }
-        ensureRingMap();
     }
 
     boolean ringMapLoaded() {
         return su("grep -q '233 msm_smem' /proc/devices && echo yes").output.contains("yes");
     }
 
-    /** Check whether the 233 msm_smem device is registered; release and insmod age_ring_map.ko after a reboot if needed. */
+    boolean tryEnsureRingMap() {
+        if (ringMapLoaded()) {
+            return true;
+        }
+        try {
+            ensureRingMap();
+            return ringMapLoaded();
+        } catch (IOException | RuntimeException error) {
+            return false;
+        }
+    }
+
+    private static byte[] readFile(File file) throws IOException {
+        try (FileInputStream input = new FileInputStream(file);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[16384];
+            int count;
+            while ((count = input.read(buffer)) >= 0) {
+                output.write(buffer, 0, count);
+            }
+            return output.toByteArray();
+        }
+    }
+
+    private static String readCString(byte[] data, int offset, int limit) {
+        int end = offset;
+        while (end < limit && data[end] != 0) {
+            end++;
+        }
+        return new String(data, offset, end - offset, StandardCharsets.US_ASCII);
+    }
+
+    /** Patch the .modinfo vermagic line to the running kernel release. */
+    private static void patchVermagic(File source, File target, String release)
+            throws IOException {
+        byte[] data = readFile(source);
+        if (data.length < 64 || data[0] != 0x7f || data[1] != 'E'
+                || data[2] != 'L' || data[3] != 'F' || data[4] != 2
+                || data[5] != 1) {
+            throw new IOException("内核模块不是 ELF64 小端文件");
+        }
+        ByteBuffer input = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+        long sectionHeaderOffset = input.getLong(40);
+        int sectionHeaderSize = input.getShort(58) & 0xffff;
+        int sectionCount = input.getShort(60) & 0xffff;
+        int nameTableIndex = input.getShort(62) & 0xffff;
+        if (sectionHeaderOffset <= 0 || sectionHeaderSize < 64
+                || sectionCount == 0 || nameTableIndex >= sectionCount
+                || sectionHeaderOffset
+                + (long) sectionHeaderSize * sectionCount > data.length) {
+            throw new IOException("ELF section header 无效");
+        }
+        int nameEntry = (int) sectionHeaderOffset
+                + nameTableIndex * sectionHeaderSize;
+        long nameTableOffset = input.getLong(nameEntry + 24);
+        long nameTableSize = input.getLong(nameEntry + 32);
+        if (nameTableOffset < 0 || nameTableSize < 0
+                || nameTableOffset + nameTableSize > data.length) {
+            throw new IOException("ELF shstrtab 无效");
+        }
+        int modinfoEntry = -1;
+        for (int index = 0; index < sectionCount; index++) {
+            int entry = (int) sectionHeaderOffset
+                    + index * sectionHeaderSize;
+            long nameOffset = input.getInt(entry) & 0xffffffffL;
+            if (nameOffset >= nameTableSize) {
+                continue;
+            }
+            String name = readCString(data,
+                    (int) (nameTableOffset + nameOffset),
+                    (int) (nameTableOffset + nameTableSize));
+            if (".modinfo".equals(name)) {
+                modinfoEntry = entry;
+                break;
+            }
+        }
+        if (modinfoEntry < 0) {
+            throw new IOException("内核模块缺少 .modinfo");
+        }
+        long modinfoOffset = input.getLong(modinfoEntry + 24);
+        long modinfoSize = input.getLong(modinfoEntry + 32);
+        if (modinfoOffset < 0 || modinfoSize <= 0
+                || modinfoOffset + modinfoSize > data.length) {
+            throw new IOException("ELF .modinfo 无效");
+        }
+        byte[] modinfo = new byte[(int) modinfoSize];
+        System.arraycopy(data, (int) modinfoOffset, modinfo, 0, modinfo.length);
+        int keyStart = -1;
+        int keyEnd = -1;
+        String oldVermagic = null;
+        for (int position = 0; position < modinfo.length; ) {
+            int end = position;
+            while (end < modinfo.length && modinfo[end] != 0) {
+                end++;
+            }
+            String item = new String(modinfo, position, end - position,
+                    StandardCharsets.US_ASCII);
+            if (item.startsWith("vermagic=")) {
+                keyStart = position;
+                keyEnd = end;
+                oldVermagic = item.substring("vermagic=".length());
+                break;
+            }
+            position = end + 1;
+        }
+        if (oldVermagic == null || keyStart < 0) {
+            throw new IOException("内核模块缺少 vermagic");
+        }
+        int space = oldVermagic.indexOf(' ');
+        String suffix = space >= 0 ? oldVermagic.substring(space)
+                : " SMP preempt mod_unload modversions aarch64";
+        byte[] replacement = ("vermagic=" + release + suffix + "\0")
+                .getBytes(StandardCharsets.US_ASCII);
+        byte[] newModinfo = new byte[modinfo.length - (keyEnd + 1 - keyStart)
+                + replacement.length];
+        System.arraycopy(modinfo, 0, newModinfo, 0, keyStart);
+        System.arraycopy(replacement, 0, newModinfo, keyStart,
+                replacement.length);
+        if (keyEnd + 1 < modinfo.length) {
+            System.arraycopy(modinfo, keyEnd + 1, newModinfo,
+                    keyStart + replacement.length,
+                    modinfo.length - (keyEnd + 1));
+        }
+        int appendedOffset = (data.length + 7) & ~7;
+        byte[] output = new byte[appendedOffset + newModinfo.length];
+        System.arraycopy(data, 0, output, 0, data.length);
+        System.arraycopy(newModinfo, 0, output, appendedOffset,
+                newModinfo.length);
+        ByteBuffer patched = ByteBuffer.wrap(output).order(ByteOrder.LITTLE_ENDIAN);
+        patched.putLong(modinfoEntry + 24, appendedOffset);
+        patched.putLong(modinfoEntry + 32, newModinfo.length);
+        try (FileOutputStream stream = new FileOutputStream(target)) {
+            stream.write(output);
+        }
+    }
+
+    /** Check whether the 233 msm_smem device is registered; load the version-matched LKM after a reboot if needed. */
     void ensureRingMap() throws IOException {
         if (ringMapLoaded()) {
             return;
         }
-        if (hasAsset(RINGMAP_ASSET)) {
-            File cachedKo = new File(context.getCacheDir(), RINGMAP_ASSET);
-            copyAsset(RINGMAP_ASSET, cachedKo, false);
-            Result stage = su("mkdir -p /data/local/tmp/age && cp '"
-                    + cachedKo.getAbsolutePath() + "' " + RINGMAP_PATH
-                    + " && chmod 644 " + RINGMAP_PATH);
-            if (!stage.ok()) {
-                throw new IOException("释放内核模块失败：" + stage.output.trim());
-            }
+        String asset = ringMapAssetName();
+        if (asset == null || !hasAsset(asset)) {
+            asset = hasAsset(RINGMAP_ASSET) ? RINGMAP_ASSET : null;
         }
-        Result check = su("test -f " + RINGMAP_PATH + " && echo yes");
-        if (!check.output.contains("yes")) {
+        if (asset == null) {
             throw new IOException("缺少内核模块 " + RINGMAP_PATH);
+        }
+        File cachedKo = new File(context.getCacheDir(), asset);
+        copyAsset(asset, cachedKo, false);
+        File patchedKo = new File(context.getCacheDir(), "age_ring_map.ko");
+        String release = kernelRelease();
+        if (release.isEmpty()) {
+            throw new IOException("无法读取内核版本");
+        }
+        patchVermagic(cachedKo, patchedKo, release);
+        Result stage = su("mkdir -p /data/local/tmp/age && cp '"
+                + patchedKo.getAbsolutePath() + "' " + RINGMAP_PATH
+                + " && chmod 644 " + RINGMAP_PATH);
+        if (!stage.ok()) {
+            throw new IOException("释放内核模块失败：" + stage.output.trim());
         }
         Result load = su("insmod " + RINGMAP_PATH);
         if (!load.ok() && !ringMapLoaded()) {
@@ -194,10 +417,11 @@ final class AgeBridge {
     }
 
     List<Service> services() throws IOException {
-        Result result = su(DEVICE_PATH + " services");
+        String output = useSa ? SaNative.services()
+                : su(bridgeCommand("services")).output;
         List<Service> services = new ArrayList<>();
         Service pending = null;
-        for (String line : result.output.split("\n")) {
+        for (String line : output.split("\n")) {
             String trimmed = line.trim();
             if (trimmed.startsWith("name=") && pending != null) {
                 pending.name = trimmed.substring(5).trim();
@@ -255,10 +479,9 @@ final class AgeBridge {
         return services;
     }
 
-    Status status() throws IOException {
-        Result result = su(DEVICE_PATH + " status");
+    private static Status parseStatusText(String output) {
         Status status = new Status();
-        for (String line : result.output.split("\n")) {
+        for (String line : output.split("\n")) {
             int split = line.indexOf('=');
             if (split <= 0) {
                 continue;
@@ -266,6 +489,25 @@ final class AgeBridge {
             status.values.put(line.substring(0, split).trim(),
                     line.substring(split + 1).trim());
         }
+        return status;
+    }
+
+    Status saStatus() throws IOException {
+        String output = SaNative.status();
+        Status status = parseStatusText(output);
+        if (!status.has("runtime")) {
+            throw new IOException(output.trim());
+        }
+        useSa = true;
+        return status;
+    }
+
+    Status status() throws IOException {
+        if (useSa) {
+            return saStatus();
+        }
+        Result result = su(bridgeCommand("status"));
+        Status status = parseStatusText(result.output);
         if (!result.ok() || !status.has("runtime")) {
             throw new IOException(status.text("error", result.output.trim()));
         }
@@ -273,9 +515,17 @@ final class AgeBridge {
     }
 
     List<Module> modules() throws IOException {
-        Result result = su(DEVICE_PATH + " list");
+        String output;
+        boolean ok = true;
+        if (useSa) {
+            output = SaNative.list();
+        } else {
+            Result result = su(bridgeCommand("list"));
+            output = result.output;
+            ok = result.ok();
+        }
         List<Module> modules = new ArrayList<>();
-        for (String line : result.output.split("\n")) {
+        for (String line : output.split("\n")) {
             String trimmed = line.trim();
             if (!trimmed.startsWith("id=") || !trimmed.contains("name=")) {
                 continue;
@@ -302,14 +552,22 @@ final class AgeBridge {
             }
             modules.add(new Module(id, state, name));
         }
-        if (!result.ok() && modules.isEmpty()) {
-            throw new IOException(result.output.trim());
+        if (!ok && modules.isEmpty()) {
+            throw new IOException(output.trim());
         }
         return modules;
     }
 
     /** Upload a module image so AGE can verify, load and start it. */
     String load(File image) throws IOException {
+        if (useSa) {
+            byte[] data = readFile(image);
+            String output = SaNative.load(data).trim();
+            if (!output.startsWith("load status=0")) {
+                throw new IOException(explain(output));
+            }
+            return output;
+        }
         File cached = new File(context.getCacheDir(), "age_upload.xox");
         copyFile(image, cached);
         String staged = "/data/local/tmp/age_upload.xox";
@@ -323,7 +581,10 @@ final class AgeBridge {
 
     /** Ask bridge to load a module directly from a device path (must be root-readable). */
     String loadPath(String devicePath) throws IOException {
-        Result result = su(DEVICE_PATH + " load " + devicePath);
+        if (useSa) {
+            return load(new File(devicePath));
+        }
+        Result result = su(bridgeCommand("load " + devicePath));
         String output = result.output.trim();
         if (!result.ok() || !output.startsWith("load status=0")) {
             throw new IOException(explain(output));
@@ -434,7 +695,14 @@ final class AgeBridge {
     }
 
     String unload(long moduleId) throws IOException {
-        Result result = su(DEVICE_PATH + " unload " + moduleId);
+        if (useSa) {
+            String output = SaNative.unload(moduleId).trim();
+            if (!output.contains("unload status=0")) {
+                throw new IOException(explain(output));
+            }
+            return output;
+        }
+        Result result = su(bridgeCommand("unload " + moduleId));
         String output = result.output.trim();
         if (!result.ok() || !output.contains("unload status=0")) {
             throw new IOException(output);

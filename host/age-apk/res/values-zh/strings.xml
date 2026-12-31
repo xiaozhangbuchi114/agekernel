@@ -38,6 +38,15 @@
     <string name="bootpatch_failed">修补失败：%1$s</string>
 
     <string name="modules_empty">暂无模块</string>
+    <string name="card_open_source_modules">开源模块</string>
+    <string name="action_expand">展开</string>
+    <string name="action_collapse">收起</string>
+    <string name="open_source_modules_loading">正在获取模块列表…</string>
+    <string name="open_source_modules_empty">暂无开源模块</string>
+    <string name="open_source_modules_failed">获取模块列表失败：%1$s</string>
+    <string name="action_refresh_catalog">刷新列表</string>
+    <string name="action_install_module">安装</string>
+    <string name="installing_module">安装中…</string>
     <string name="action_uninstall">卸载</string>
     <string name="fab_install">上传并运行</string>
     <string name="stored_modules">已保存模块：%1$d</string>

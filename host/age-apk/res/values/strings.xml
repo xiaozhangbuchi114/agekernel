@@ -38,6 +38,15 @@
     <string name="bootpatch_failed">Patch failed: %1$s</string>
 
     <string name="modules_empty">No modules loaded</string>
+    <string name="card_open_source_modules">Open-source modules</string>
+    <string name="action_expand">Expand</string>
+    <string name="action_collapse">Collapse</string>
+    <string name="open_source_modules_loading">Loading module list…</string>
+    <string name="open_source_modules_empty">No open-source modules available</string>
+    <string name="open_source_modules_failed">Failed to load module list: %1$s</string>
+    <string name="action_refresh_catalog">Refresh list</string>
+    <string name="action_install_module">Install</string>
+    <string name="installing_module">Installing…</string>
     <string name="action_uninstall">Uninstall</string>
     <string name="fab_install">Install and run</string>
     <string name="stored_modules">Stored modules: %1$d</string>

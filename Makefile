@@ -134,6 +134,7 @@ INNER_SRCS += resident/age_resident_physmem.c
 INNER_SRCS += resident/age_resident_interrupt.c
 INNER_SRCS += core/age_persist.c
 INNER_SRCS += core/age_arm64_pt.c core/age_physmem.c core/age_kernel_task.c
+INNER_SRCS += core/age_direct_mailbox.c core/age_kernel_anchors.c
 INNER_SRCS += core/age_trace.c
 INNER_SRCS += core/age_model.c core/age_api.c
 INNER_SRCS += core/age_task.c
@@ -151,6 +152,16 @@ INNER_OBJS := $(INNER_OBJS:.c=.o)
 INNER_KERNEL_OBJ := kernel_embed.o
 KERNEL_STAGE_DIR := .build/$(PLATFORM)
 KERNEL_STAGE := $(KERNEL_STAGE_DIR)/kernel
+KERNEL_PROFILE ?=
+KERNEL_PROFILE_OBJ := $(KERNEL_STAGE_DIR)/kernel_profile_embed.o
+KERNEL_ANCHORS ?=
+KERNEL_ANCHORS_OBJ := $(KERNEL_STAGE_DIR)/kernel_anchors_embed.o
+ifneq ($(strip $(KERNEL_PROFILE)),)
+INNER_OBJS += $(KERNEL_PROFILE_OBJ)
+endif
+ifneq ($(strip $(KERNEL_ANCHORS)),)
+INNER_OBJS += $(KERNEL_ANCHORS_OBJ)
+endif
 PLATFORM_STAMP := .build/platform-config
 RUST_MEMORY_MANIFEST := rust/memory/Cargo.toml
 RUST_MEMORY_TARGET ?= aarch64-unknown-none
@@ -180,6 +191,26 @@ $(INNER_KERNEL_OBJ): $(KERNEL_STAGE)
 	cd $(KERNEL_STAGE_DIR) && $(OBJCOPY) -I binary -O elf64-littleaarch64 \
 		--rename-section .data=.kernel.payload,alloc,load,readonly,data,contents \
 		kernel $(abspath $@)
+
+$(KERNEL_PROFILE_OBJ): $(KERNEL_PROFILE)
+	mkdir -p $(KERNEL_STAGE_DIR)
+	cp $< $(KERNEL_STAGE_DIR)/kernel_profile.bin
+	cd $(KERNEL_STAGE_DIR) && $(OBJCOPY) -I binary -O elf64-littleaarch64 \
+		--rename-section .data=.rodata,alloc,load,readonly,data,contents \
+		--redefine-sym _binary_kernel_profile_bin_start=age_embedded_kernel_profile \
+		--redefine-sym _binary_kernel_profile_bin_end=age_embedded_kernel_profile_end \
+		--redefine-sym _binary_kernel_profile_bin_size=age_embedded_kernel_profile_size \
+		kernel_profile.bin $(abspath $@)
+
+$(KERNEL_ANCHORS_OBJ): $(KERNEL_ANCHORS)
+	mkdir -p $(KERNEL_STAGE_DIR)
+	cp $< $(KERNEL_STAGE_DIR)/kernel_anchors.bin
+	cd $(KERNEL_STAGE_DIR) && $(OBJCOPY) -I binary -O elf64-littleaarch64 \
+		--rename-section .data=.rodata,alloc,load,readonly,data,contents \
+		--redefine-sym _binary_kernel_anchors_bin_start=age_embedded_kernel_anchors \
+		--redefine-sym _binary_kernel_anchors_bin_end=age_embedded_kernel_anchors_end \
+		--redefine-sym _binary_kernel_anchors_bin_size=age_embedded_kernel_anchors_size \
+		kernel_anchors.bin $(abspath $@)
 
 # ============================================================
 # Outer shell - ABL Kernel region 0xA8000000

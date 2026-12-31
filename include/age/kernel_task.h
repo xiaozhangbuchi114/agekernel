@@ -24,5 +24,15 @@ age_status_t age_kernel_find_process(
     uint32_t pid,
     uint64_t process_start_time,
     struct age_kernel_process *process_out);
+age_status_t age_kernel_find_process_by_comm(
+    const struct age_kernel_profile *profile,
+    age_phys_read_fn read,
+    void *context,
+    const char *comm,
+    struct age_kernel_process *process_out);
+age_status_t age_kernel_profile_probe(
+    const struct age_kernel_profile *profile,
+    age_phys_read_fn read,
+    void *context);
 
 #endif

@@ -86,6 +86,7 @@ public final class MainActivity extends Activity {
     private static final int STATE_ERROR = 2;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService catalogWorker = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private Ui kit;
@@ -114,17 +115,35 @@ public final class MainActivity extends Activity {
     private String lastError;
     private String rootUid = "";
     private boolean bridgeDeployed;
+    private boolean saActive;
     private String lastAction = "";
     private boolean restoring;
     private String bootPatchStatus = "";
     private boolean bootPatchBusy;
     private boolean bootPatchFailed;
+    private boolean catalogRequested;
+    private boolean catalogLoading;
+    private List<ModuleCatalog.Entry> catalogEntries = new ArrayList<>();
+    private String catalogError;
+    private String catalogInstalling;
+    private boolean catalogExpanded;
+    private boolean catalogAnimating;
+    private LinearLayout catalogDetails;
+    private TextView catalogToggle;
+    private boolean homeDirty = true;
+    private boolean modulesDirty = true;
+    private boolean apiDirty = true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         kit = new Ui(this);
         bridge = new AgeBridge(this);
+        try {
+            SaNative.prepare();
+        } catch (IOException ignored) {
+            // SA unavailable; LKM fallback still works after root deploy.
+        }
         store = new ModuleStore(this);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         getWindow().setStatusBarColor(Ui.BG);
@@ -218,6 +237,10 @@ public final class MainActivity extends Activity {
     }
 
     private void selectTab(int tab) {
+        if (currentTab == tab) {
+            return;
+        }
+        int previous = currentTab;
         currentTab = tab;
         for (int index = 0; index < navLabels.length; index++) {
             boolean selected = index == tab;
@@ -230,29 +253,50 @@ public final class MainActivity extends Activity {
             kit.tintIcon(navIcons[index], selected ? Ui.ON_PRIMARY_BG : Ui.MUTED);
         }
 
-        pageHost.removeAllViews();
-        ScrollView page = tab == 0 ? homeScroll : tab == 1 ? modulesScroll : apiScroll;
-        pageHost.addView(page, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT));
+        ScrollView target = tab == 0 ? homeScroll
+                : tab == 1 ? modulesScroll : apiScroll;
+        View oldPage = previous == 0 ? homeScroll
+                : previous == 1 ? modulesScroll
+                : previous == 2 ? apiScroll : null;
+
+        // Render while the incoming page is still hidden so old content never flashes.
+        renderCurrentPage();
 
         if (tab == 1) {
-            FrameLayout.LayoutParams fabParams = new FrameLayout.LayoutParams(
-                    kit.dp(56), kit.dp(56), Gravity.END | Gravity.BOTTOM);
-            fabParams.rightMargin = kit.dp(20);
-            fabParams.bottomMargin = kit.dp(20);
             View fabView = buildFab();
-            pageHost.addView(fabView, fabParams);
+            fabView.setVisibility(View.VISIBLE);
             fabView.setAlpha(0f);
             fabView.setScaleX(0.8f);
             fabView.setScaleY(0.8f);
             fabView.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                    .setStartDelay(60L).setDuration(240)
+                    .setStartDelay(80L).setDuration(220)
                     .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
                     .start();
+        } else if (fab != null) {
+            fab.animate().cancel();
+            fab.setVisibility(View.GONE);
         }
-        kit.animatePageIn(page);
-        renderCurrentPage();
+
+        final int targetTab = tab;
+        if (oldPage != null && oldPage != target) {
+            oldPage.animate().cancel();
+            oldPage.animate().alpha(0f).translationY(-kit.dp(8))
+                    .setDuration(130)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.4f))
+                    .withEndAction(() -> {
+                        if (currentTab == targetTab) {
+                            oldPage.setVisibility(View.INVISIBLE);
+                        }
+                    }).start();
+        }
+        target.animate().cancel();
+        target.setVisibility(View.VISIBLE);
+        target.setAlpha(0f);
+        target.setTranslationY(kit.dp(14));
+        target.animate().alpha(1f).translationY(0f)
+                .setDuration(220)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.4f))
+                .start();
     }
 
     private View buildFab() {
@@ -270,6 +314,27 @@ public final class MainActivity extends Activity {
         modulesContent = (LinearLayout) modulesScroll.getChildAt(0);
         apiScroll = buildScrollPage(28);
         apiContent = (LinearLayout) apiScroll.getChildAt(0);
+
+        pageHost.addView(homeScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        pageHost.addView(modulesScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        pageHost.addView(apiScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        homeScroll.setVisibility(View.GONE);
+        modulesScroll.setVisibility(View.GONE);
+        apiScroll.setVisibility(View.GONE);
+
+        FrameLayout.LayoutParams fabParams = new FrameLayout.LayoutParams(
+                kit.dp(56), kit.dp(56), Gravity.END | Gravity.BOTTOM);
+        fabParams.rightMargin = kit.dp(20);
+        fabParams.bottomMargin = kit.dp(20);
+        View fabView = buildFab();
+        fabView.setVisibility(View.GONE);
+        pageHost.addView(fabView, fabParams);
     }
 
     private ScrollView buildScrollPage(int bottomDp) {
@@ -285,12 +350,30 @@ public final class MainActivity extends Activity {
 
     private void renderCurrentPage() {
         if (currentTab == 0) {
+            if (!homeDirty) {
+                return;
+            }
+            homeDirty = false;
             renderHome();
         } else if (currentTab == 1) {
+            if (!modulesDirty) {
+                return;
+            }
+            modulesDirty = false;
             renderModules();
-        } else {
+        } else if (currentTab == 2) {
+            if (!apiDirty) {
+                return;
+            }
+            apiDirty = false;
             renderApis();
         }
+    }
+
+    private void invalidatePages() {
+        homeDirty = true;
+        modulesDirty = true;
+        apiDirty = true;
     }
 
     // ---------------------------------------------------------------- Home
@@ -334,14 +417,19 @@ public final class MainActivity extends Activity {
         LinearLayout headline = kit.horizontal();
         headline.addView(kit.dot(ready ? Ui.OK : Ui.ERR, 10));
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         gap.leftMargin = kit.dp(10);
         TextView headlineText = kit.bold(getString(ready
                 ? R.string.state_running : R.string.state_disconnected), 20f,
                 Ui.TEXT);
         headlineText.setLayoutParams(gap);
         headline.addView(headlineText);
+        if (lastStatus != null) {
+            String mode = lastStatus.values.get("mode");
+            if (mode != null && !mode.isEmpty()) {
+                headline.addView(kit.chip(mode, Ui.PRIMARY, 0xFF2A2440));
+            }
+        }
         body.addView(headline);
 
         if (lastStatus != null) {
@@ -443,6 +531,10 @@ public final class MainActivity extends Activity {
             kit.animateItemIn(memoryCard, order++);
         }
 
+        if (saActive) {
+            return;
+        }
+
         LinearLayout channelCard = kit.card();
         LinearLayout channelBody = kit.cardBody(channelCard,
                 getString(R.string.card_channel));
@@ -521,49 +613,303 @@ public final class MainActivity extends Activity {
         content.addView(toolbar);
         kit.animateItemIn(toolbar, 0);
 
+        int order = 1;
         if (lastError != null) {
             LinearLayout error = kit.card();
             LinearLayout errorBody = kit.cardBody(error, getString(R.string.state_error));
             errorBody.addView(kit.text(lastError, 13.5f, Ui.ERR));
             content.addView(error);
-            return;
-        }
-
-        if (lastModules.isEmpty()) {
+            kit.animateItemIn(error, order++);
+        } else if (lastModules.isEmpty()) {
             LinearLayout empty = kit.card();
             LinearLayout emptyBody = kit.cardBody(empty, null);
             emptyBody.addView(kit.text(getString(R.string.modules_empty), 14f, Ui.MUTED));
             content.addView(empty);
+            kit.animateItemIn(empty, order++);
+        } else {
+            for (AgeBridge.Module module : lastModules) {
+                LinearLayout card = kit.card();
+                LinearLayout body2 = kit.cardBody(card, null);
+
+                LinearLayout head = kit.horizontal();
+                head.addView(kit.title(module.name, 15.5f), new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                head.addView(kit.chip(module.stateLabel(),
+                        module.running() ? Ui.OK : Ui.WARN,
+                        module.running() ? Ui.OK_BG : Ui.WARN_BG));
+                body2.addView(head);
+
+                LinearLayout footer = kit.horizontal();
+                LinearLayout.LayoutParams footerParams = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                footerParams.topMargin = kit.dp(8);
+                footer.setLayoutParams(footerParams);
+                footer.addView(kit.mono("#" + module.id, 12.5f, Ui.MUTED),
+                        new LinearLayout.LayoutParams(0,
+                                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                footer.addView(kit.textButton(getString(R.string.action_uninstall),
+                        () -> unloadModule(module)));
+                body2.addView(footer);
+                content.addView(card);
+                kit.animateItemIn(card, order++);
+            }
+        }
+        renderCatalog(content, order);
+    }
+
+    private void ensureCatalogLoaded() {
+        if (catalogRequested) {
             return;
         }
+        catalogRequested = true;
+        requestCatalog();
+    }
 
-        int order = 1;
-        for (AgeBridge.Module module : lastModules) {
-            LinearLayout card = kit.card();
-            LinearLayout body2 = kit.cardBody(card, null);
-
-            LinearLayout head = kit.horizontal();
-            head.addView(kit.title(module.name, 15.5f), new LinearLayout.LayoutParams(0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            head.addView(kit.chip(module.stateLabel(), module.running() ? Ui.OK : Ui.WARN,
-                    module.running() ? Ui.OK_BG : Ui.WARN_BG));
-            body2.addView(head);
-
-            LinearLayout footer = kit.horizontal();
-            LinearLayout.LayoutParams footerParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT);
-            footerParams.topMargin = kit.dp(8);
-            footer.setLayoutParams(footerParams);
-            footer.addView(kit.mono("#" + module.id, 12.5f, Ui.MUTED),
-                    new LinearLayout.LayoutParams(0,
-                            LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            footer.addView(kit.textButton(getString(R.string.action_uninstall),
-                    () -> unloadModule(module)));
-            body2.addView(footer);
-            content.addView(card);
-            kit.animateItemIn(card, order++);
+    private void toggleCatalog() {
+        if (catalogAnimating || catalogDetails == null) {
+            return;
         }
+        if (catalogExpanded) {
+            catalogAnimating = true;
+            kit.animateCollapse(catalogDetails, () -> {
+                catalogAnimating = false;
+                catalogExpanded = false;
+                catalogDetails.setVisibility(View.GONE);
+                if (catalogToggle != null) {
+                    catalogToggle.setText(R.string.action_expand);
+                }
+            });
+            return;
+        }
+        catalogExpanded = true;
+        if (catalogToggle != null) {
+            catalogToggle.setText(R.string.action_collapse);
+        }
+        ensureCatalogLoaded();
+        populateCatalogDetails(catalogDetails);
+        catalogDetails.setVisibility(View.VISIBLE);
+        catalogDetails.setAlpha(1f);
+        catalogDetails.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        catalogAnimating = true;
+        catalogDetails.post(() -> kit.animateExpand(catalogDetails, () -> {
+            catalogAnimating = false;
+            catalogDetails.setAlpha(1f);
+        }));
+    }
+
+    private void retryCatalog() {
+        catalogRequested = true;
+        requestCatalog();
+        if (catalogExpanded && catalogDetails != null) {
+            populateCatalogDetails(catalogDetails);
+        }
+    }
+
+    private void requestCatalog() {
+        catalogLoading = true;
+        catalogError = null;
+        catalogWorker.execute(() -> {
+            try {
+                List<ModuleCatalog.Entry> entries = ModuleCatalog.fetch();
+                ui.post(() -> {
+                    catalogEntries = entries;
+                    catalogLoading = false;
+                    catalogError = null;
+                    refreshCatalogDetails();
+                });
+            } catch (IOException | RuntimeException error) {
+                String message = error.getMessage();
+                final String finalMessage = message == null
+                        ? error.toString() : message;
+                ui.post(() -> {
+                    catalogLoading = false;
+                    catalogError = finalMessage;
+                    refreshCatalogDetails();
+                });
+            }
+        });
+    }
+
+    private void refreshCatalogDetails() {
+        if (currentTab == 1 && catalogExpanded && catalogDetails != null) {
+            populateCatalogDetails(catalogDetails);
+        }
+    }
+
+    private void populateCatalogDetails(LinearLayout details) {
+        details.removeAllViews();
+        if (catalogLoading && catalogEntries.isEmpty()) {
+            details.addView(kit.text(getString(R.string.open_source_modules_loading),
+                    13f, Ui.MUTED));
+        } else if (catalogError != null && catalogEntries.isEmpty()) {
+            details.addView(kit.text(
+                    getString(R.string.open_source_modules_failed, catalogError),
+                    13f, Ui.ERR));
+            LinearLayout actions = kit.horizontal();
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            params.topMargin = kit.dp(8);
+            actions.setLayoutParams(params);
+            actions.addView(kit.textButton(
+                    getString(R.string.action_refresh_catalog), this::retryCatalog));
+            details.addView(actions);
+        } else if (catalogEntries.isEmpty()) {
+            details.addView(kit.text(getString(R.string.open_source_modules_empty),
+                    13f, Ui.MUTED));
+        } else {
+            int index = 0;
+            for (ModuleCatalog.Entry entry : catalogEntries) {
+                if (index > 0) {
+                    details.addView(kit.divider());
+                }
+                LinearLayout item = kit.vertical();
+                LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                item.setLayoutParams(itemParams);
+
+                LinearLayout head = kit.horizontal();
+                head.addView(kit.title(entry.displayTitle(), 14.5f),
+                        new LinearLayout.LayoutParams(0,
+                                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                if (!entry.version.isEmpty()) {
+                    head.addView(kit.chip("v" + entry.version,
+                            Ui.PRIMARY, 0xFF2A2440));
+                }
+                item.addView(head);
+
+                if (!entry.description.isEmpty()) {
+                    TextView description = kit.text(entry.description, 12f, Ui.MUTED);
+                    description.setLineSpacing(0f, 1.1f);
+                    LinearLayout.LayoutParams descParams = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+                    descParams.topMargin = kit.dp(4);
+                    description.setLayoutParams(descParams);
+                    item.addView(description);
+                }
+
+                LinearLayout footer = kit.horizontal();
+                LinearLayout.LayoutParams footerParams = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                footerParams.topMargin = kit.dp(6);
+                footer.setLayoutParams(footerParams);
+                footer.addView(kit.mono(entry.name, 11.5f, Ui.MUTED),
+                        new LinearLayout.LayoutParams(0,
+                                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                boolean busy = entry.id.equals(catalogInstalling);
+                TextView install = kit.tonalButton(getString(busy
+                                ? R.string.installing_module
+                                : R.string.action_install_module),
+                        () -> installCatalogModule(entry));
+                install.setEnabled(!busy);
+                install.setAlpha(busy ? 0.5f : 1f);
+                footer.addView(install);
+                item.addView(footer);
+                details.addView(item);
+                index++;
+            }
+            LinearLayout actions = kit.horizontal();
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            params.topMargin = kit.dp(8);
+            actions.setLayoutParams(params);
+            actions.addView(kit.textButton(
+                    getString(R.string.action_refresh_catalog), this::retryCatalog));
+            details.addView(actions);
+        }
+    }
+
+    private void renderCatalog(LinearLayout content, int order) {
+        LinearLayout card = kit.card();
+        LinearLayout body = kit.cardBody(card, null);
+        LinearLayout header = kit.horizontal();
+        header.addView(kit.title(getString(R.string.card_open_source_modules), 14.5f),
+                new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        catalogToggle = kit.text(getString(catalogExpanded
+                        ? R.string.action_collapse
+                        : R.string.action_expand), 12.5f, Ui.PRIMARY);
+        header.addView(catalogToggle);
+        header.setMinimumHeight(kit.dp(28));
+        header.setClickable(true);
+        header.setOnClickListener(v -> toggleCatalog());
+        kit.pressable(header);
+        body.addView(header);
+
+        catalogDetails = kit.vertical();
+        catalogDetails.setPadding(0, kit.dp(10), 0, 0);
+        catalogDetails.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        if (catalogExpanded) {
+            populateCatalogDetails(catalogDetails);
+            catalogDetails.setVisibility(View.VISIBLE);
+        } else {
+            catalogDetails.setVisibility(View.GONE);
+        }
+        body.addView(catalogDetails);
+        content.addView(card);
+        kit.animateItemIn(card, order);
+    }
+
+    private void installCatalogModule(ModuleCatalog.Entry entry) {
+        if (catalogInstalling != null) {
+            return;
+        }
+        catalogInstalling = entry.id;
+        if (catalogExpanded && catalogDetails != null) {
+            populateCatalogDetails(catalogDetails);
+        } else {
+            modulesDirty = true;
+            renderCurrentPage();
+        }
+        worker.execute(() -> {
+            String safe = entry.id.replaceAll("[^A-Za-z0-9._-]", "_");
+            File cached = new File(getCacheDir(), "catalog_" + safe + ".xox");
+            try {
+                ModuleCatalog.download(entry, cached);
+                String result = bridge.load(cached);
+                long id = AgeBridge.moduleIdFrom(result);
+                String name = entry.name;
+                if (id != 0L) {
+                    for (AgeBridge.Module module : bridge.modules()) {
+                        if (module.id == id) {
+                            name = module.name;
+                            break;
+                        }
+                    }
+                }
+                store.save(cached, name);
+                lastAction = result;
+                ui.post(() -> {
+                    catalogInstalling = null;
+                    afterAction();
+                });
+            } catch (IOException | RuntimeException error) {
+                String message = error.getMessage();
+                final String finalMessage = message == null
+                        ? error.toString() : message;
+                ui.post(() -> {
+                    catalogInstalling = null;
+                    lastError = finalMessage;
+                    modulesDirty = true;
+                    renderCurrentPage();
+                    Toast.makeText(this,
+                            getString(R.string.upload_failed) + ": " + finalMessage,
+                            Toast.LENGTH_LONG).show();
+                });
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                cached.delete();
+            }
+        });
     }
 
     // ---------------------------------------------------------------- API
@@ -862,6 +1208,7 @@ public final class MainActivity extends Activity {
         bootPatchBusy = true;
         bootPatchFailed = false;
         bootPatchStatus = getString(R.string.bootpatch_working);
+        homeDirty = true;
         renderCurrentPage();
         worker.execute(() -> {
             File input = new File(getCacheDir(), "boot_input.img");
@@ -893,6 +1240,7 @@ public final class MainActivity extends Activity {
                     bootPatchStatus = getString(R.string.bootpatch_done, finalSaved);
                 }
                 Toast.makeText(this, bootPatchStatus, Toast.LENGTH_LONG).show();
+                homeDirty = true;
                 renderCurrentPage();
             });
         });
@@ -1086,39 +1434,61 @@ public final class MainActivity extends Activity {
 
     private void refresh() {
         worker.execute(() -> {
-            String identity = bridge.readIdentity();
-            boolean deployed = !identity.isEmpty() && bridge.deployed();
             String[] statusErr = new String[1];
             AgeBridge.Status status = null;
-            if (!identity.isEmpty()) {
-                if (!deployed) {
-                    try {
-                        bridge.deploy();
-                        deployed = bridge.deployed();
-                    } catch (IOException error) {
-                        statusErr[0] = error.getMessage();
+            String identity = "";
+            boolean deployed = false;
+            bridge.resetSa();
+            bridge.setModeAuto();
+            try {
+                status = bridge.saStatus();
+            } catch (IOException saError) {
+                statusErr[0] = saError.getMessage();
+            }
+            if (status == null) {
+                identity = bridge.readIdentity();
+                deployed = !identity.isEmpty() && bridge.deployed();
+                if (!identity.isEmpty()) {
+                    if (!deployed) {
+                        try {
+                            bridge.deploy();
+                            deployed = bridge.deployed();
+                        } catch (IOException error) {
+                            statusErr[0] = error.getMessage();
+                        }
                     }
-                }
-                status = tryStatus(statusErr);
-                if (status == null && deployed && !bridge.ringMapLoaded()) {
-                    try {
-                        bridge.ensureRingMap();
+                    if (deployed) {
+                        bridge.setModeFromStatus("LKM");
                         status = tryStatus(statusErr);
-                    } catch (IOException error) {
-                        statusErr[0] = error.getMessage();
+                        if (status == null && !bridge.ringMapLoaded()
+                                && bridge.tryEnsureRingMap()) {
+                            bridge.setModeFromStatus("LKM");
+                            status = tryStatus(statusErr);
+                        }
                     }
+                } else if (statusErr[0] == null || statusErr[0].isEmpty()) {
+                    statusErr[0] = getString(R.string.root_denied);
                 }
-            } else {
-                statusErr[0] = getString(R.string.root_denied);
+            }
+            final boolean usedSa = status != null
+                    && "SA".equals(status.values.get("mode"));
+            if (status != null) {
+                if (usedSa) {
+                    bridge.useSaMode();
+                } else {
+                    bridge.setModeFromStatus(status.values.get("mode"));
+                }
             }
             List<AgeBridge.Module> modules = status != null ? tryModules() : new ArrayList<>();
             List<AgeBridge.Service> services = status != null ? tryServices() : new ArrayList<>();
             final boolean finalDeployed = deployed;
             final AgeBridge.Status finalStatus = status;
             final String finalErr = statusErr[0];
+            final String finalIdentity = identity;
             ui.post(() -> {
-                rootUid = identity;
+                rootUid = finalIdentity;
                 bridgeDeployed = finalDeployed;
+                saActive = usedSa;
                 apply(finalStatus, modules, services, finalStatus != null ? null
                         : (finalErr != null && !finalErr.isEmpty()
                                 ? finalErr : getString(R.string.not_connected)));
@@ -1160,6 +1530,7 @@ public final class MainActivity extends Activity {
         lastModules = modules;
         lastServices = services;
         lastError = status != null ? null : fallbackError;
+        invalidatePages();
         renderCurrentPage();
     }
 
@@ -1167,6 +1538,7 @@ public final class MainActivity extends Activity {
         String message = error.getMessage() == null ? error.toString() : error.getMessage();
         ui.post(() -> {
             lastError = message;
+            invalidatePages();
             renderCurrentPage();
             Toast.makeText(this, what + ": " + message, Toast.LENGTH_LONG).show();
         });

@@ -16,44 +16,80 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.io.File;
+
 /**
- * Material 3 基线深色配色 + 少量手绘图标。
+ * Material 3 dark baseline palette with a few hand-drawn icons.
  *
- * 这个 APK 不经过 Gradle，无法依赖 Material Components，因此卡片、胶囊、进度条
- * 与图标全部用 GradientDrawable / Canvas 绘制；色值取 M3 baseline dark，
- * 与 KernelSU 管理器的观感保持一致。
+ * This APK is built without Gradle and cannot depend on Material Components,
+ * so cards, pills, progress bars and icons are drawn with GradientDrawable /
+ * Canvas. Colors follow the M3 dark baseline so the look stays close to the
+ * KernelSU manager.
  */
 final class Ui {
-    static final int BG = 0xFF141218;
-    static final int CARD = 0xFF1D1B20;
-    static final int CARD_HIGH = 0xFF211F26;
-    static final int PRIMARY = 0xFFD0BCFF;
-    static final int ON_PRIMARY = 0xFF381E72;
-    static final int PRIMARY_BG = 0xFF4F378B;
-    static final int ON_PRIMARY_BG = 0xFFEADDFF;
-    static final int TEXT = 0xFFE6E0E9;
-    static final int MUTED = 0xFFCAC4D0;
-    static final int OUTLINE = 0xFF49454F;
+    static final int BG = 0xFF0E0F13;
+    static final int CARD = 0xFF191A21;
+    static final int CARD_HIGH = 0xFF232530;
+    static final int PRIMARY = 0xFFD6C8FF;
+    static final int ON_PRIMARY = 0xFF2D1B5B;
+    static final int PRIMARY_BG = 0xFF5848A8;
+    static final int ON_PRIMARY_BG = 0xFFF0E9FF;
+    static final int TEXT = 0xFFF1EFF7;
+    static final int MUTED = 0xFFA7A4B6;
+    static final int OUTLINE = 0xFF323441;
+    static final int CARD_STROKE = 0xFF2A2C38;
 
-    static final int OK = 0xFF9BE5A0;
-    static final int OK_BG = 0xFF1E3A24;
-    static final int WARN = 0xFFCAC4D0;
-    static final int WARN_BG = 0xFF2B2930;
-    static final int ERR = 0xFFF2B8B5;
-    static final int ERR_BG = 0xFF4A2220;
+    static final int OK = 0xFF8CE7A2;
+    static final int OK_BG = 0xFF163322;
+    static final int WARN = 0xFFE8D9A8;
+    static final int WARN_BG = 0xFF332E22;
+    static final int ERR = 0xFFFFB4AB;
+    static final int ERR_BG = 0xFF3D1C1C;
 
     private final Context context;
-    private final Typeface mono = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL);
+    private final Typeface sans;
+    private final Typeface sansMedium;
+    private final Typeface sansBold;
+    private final Typeface mono;
 
-    /** M3 emphasized decelerate，用于入场与回弹。 */
+    /** M3 emphasized decelerate for enter and press-release motion. */
     private static final Interpolator EMPHASIZED =
             new PathInterpolator(0.05f, 0.7f, 0.1f, 1f);
-    /** 按下时用更快的前段曲线，手感更跟手。 */
+    /** Faster front-loaded curve for press feedback. */
     private static final Interpolator PRESS =
             new PathInterpolator(0.3f, 0f, 0.8f, 0.15f);
 
     Ui(Context context) {
         this.context = context;
+        Typeface regular = null;
+        // Some ROMs replace the default sans-serif font with a serif face; load the AOSP sans font directly for consistent typography.
+        File noto = new File("/system/fonts/NotoSansCJK-Regular.ttc");
+        if (noto.canRead()) {
+            try {
+                regular = Typeface.createFromFile(noto);
+            } catch (RuntimeException ignored) {
+                // Keep fallback.
+            }
+        }
+        if (regular == null) {
+            regular = Typeface.create("sans-serif", Typeface.NORMAL);
+        }
+        this.sans = regular;
+        this.sansMedium = Typeface.create(regular, Typeface.BOLD);
+        this.sansBold = Typeface.create(regular, Typeface.BOLD);
+
+        Typeface monoTypeface = null;
+        File monoFile = new File("/system/fonts/DroidSansMono.ttf");
+        if (monoFile.canRead()) {
+            try {
+                monoTypeface = Typeface.createFromFile(monoFile);
+            } catch (RuntimeException ignored) {
+                // Keep fallback.
+            }
+        }
+        this.mono = monoTypeface != null
+                ? monoTypeface
+                : Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL);
     }
 
     int dp(float value) {
@@ -66,8 +102,7 @@ final class Ui {
         view.setTextSize(sizeSp);
         view.setTextColor(color);
         view.setIncludeFontPadding(false);
-        // 部分国产 ROM 的默认字体是衬线族，显式指定无衬线才能与 M3 观感一致。
-        view.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        view.setTypeface(sans);
         return view;
     }
 
@@ -79,11 +114,17 @@ final class Ui {
 
     TextView title(String value, float sizeSp) {
         TextView view = text(value, sizeSp, TEXT);
-        view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        view.setTypeface(sansMedium);
         return view;
     }
 
-    /** 状态圆点：M3 里用小块颜色表示连接状态。 */
+    TextView bold(String value, float sizeSp, int color) {
+        TextView view = text(value, sizeSp, color);
+        view.setTypeface(sansBold);
+        return view;
+    }
+
+    /** Status dot: a small colored circle for connection state. */
     View dot(int color, int sizeDp) {
         View dot = new View(context);
         dot.setBackground(shape(color, sizeDp / 2f));
@@ -105,31 +146,44 @@ final class Ui {
     }
 
     private GradientDrawable shape(int color, float radiusDp) {
+        return rounded(color, radiusDp, 0, 0f);
+    }
+
+    GradientDrawable rounded(int color, float radiusDp) {
+        return rounded(color, radiusDp, 0, 0f);
+    }
+
+    GradientDrawable rounded(int color, float radiusDp,
+                             int strokeColor, float strokeDp) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(color);
         drawable.setCornerRadius(dp(radiusDp));
+        if (strokeDp > 0f) {
+            drawable.setStroke(Math.max(1, dp(strokeDp)), strokeColor);
+        }
         return drawable;
     }
 
-    /** M3 filled card：12dp 圆角，surface 容器色。 */
+    /** M3 filled card: 20dp corners, surface container color + subtle outline. */
     LinearLayout card() {
         LinearLayout card = vertical();
-        card.setBackground(shape(CARD, 16));
-        int pad = dp(16);
-        card.setPadding(pad, dp(14), pad, dp(14));
+        card.setBackground(rounded(CARD, 20, CARD_STROKE, 1));
+        int pad = dp(18);
+        card.setPadding(pad, dp(16), pad, dp(16));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.bottomMargin = dp(12);
+        params.bottomMargin = dp(14);
         card.setLayoutParams(params);
         return card;
     }
 
-    /** 卡片标题行，返回内容容器。 */
+    /** Card heading row; returns the content container. */
     LinearLayout cardBody(LinearLayout card, String heading) {
         if (heading != null) {
-            TextView label = text(heading, 13f, MUTED);
-            label.setLetterSpacing(0.02f);
+            TextView label = text(heading, 12.5f, MUTED);
+            label.setTypeface(sansMedium);
+            label.setLetterSpacing(0.06f);
             card.addView(label);
         }
         LinearLayout body = vertical();
@@ -137,7 +191,7 @@ final class Ui {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         if (heading != null) {
-            params.topMargin = dp(10);
+            params.topMargin = dp(9);
         }
         body.setLayoutParams(params);
         card.addView(body);
@@ -163,7 +217,8 @@ final class Ui {
 
     TextView chip(String value, int foreground, int background) {
         TextView chip = text(value, 11.5f, foreground);
-        chip.setBackground(shape(background, 12));
+        chip.setTypeface(sansMedium);
+        chip.setBackground(rounded(background, 14));
         chip.setPadding(dp(10), dp(4), dp(10), dp(4));
         chip.setGravity(Gravity.CENTER);
         return chip;
@@ -206,7 +261,7 @@ final class Ui {
         return track;
     }
 
-    /** 按压缩放 + 透明度回弹，统一所有可点元素的缓存手感。 */
+    /** Press scale + alpha release animation shared by clickable elements. */
     View pressable(View view) {
         view.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
@@ -227,7 +282,7 @@ final class Ui {
         return view;
     }
 
-    /** 页面入场：轻微上移 + 淡入。 */
+    /** Page enter: slight upward motion + fade in. */
     void animatePageIn(View page) {
         page.animate().cancel();
         page.setAlpha(0f);
@@ -236,7 +291,7 @@ final class Ui {
                 .setDuration(220).setInterpolator(EMPHASIZED).start();
     }
 
-    /** 列表项错峰入场，避免整页同时弹出。 */
+    /** Stagger list item entrance so the whole page does not pop at once. */
     void animateItemIn(View item, int index) {
         item.animate().cancel();
         item.setAlpha(0f);
@@ -246,10 +301,10 @@ final class Ui {
                 .setDuration(200).setInterpolator(EMPHASIZED).start();
     }
 
-    /** 文本按钮：primary 前景、无底色，符合 M3 TextButton。 */
+    /** Text button: primary foreground, transparent background, M3 TextButton style. */
     TextView textButton(String label, Runnable action) {
         TextView button = text(label, 14f, PRIMARY);
-        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setTypeface(sansMedium);
         button.setGravity(Gravity.CENTER);
         button.setPadding(dp(14), dp(10), dp(14), dp(10));
         button.setClickable(true);
@@ -257,19 +312,32 @@ final class Ui {
         return (TextView) pressable(button);
     }
 
-    /** tonal 按钮：secondary container 底色。 */
+    /** Tonal button: secondary container background. */
     TextView tonalButton(String label, Runnable action) {
         TextView button = text(label, 14f, PRIMARY);
-        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        button.setBackground(shape(0xFF2B2930, 20));
+        button.setTypeface(sansMedium);
+        button.setBackground(rounded(CARD_HIGH, 18, OUTLINE, 1f));
         button.setGravity(Gravity.CENTER);
-        button.setPadding(dp(18), dp(10), dp(18), dp(10));
+        button.setPadding(dp(18), dp(11), dp(18), dp(11));
         button.setClickable(true);
         button.setOnClickListener(v -> action.run());
         return (TextView) pressable(button);
     }
 
-    /** M3 扩展 FAB：56dp 圆，primary container，内部十字手绘。 */
+    /** High-contrast primary action button for core actions such as boot patching. */
+    TextView primaryButton(String label, Runnable action) {
+        TextView button = text(label, 14.5f, ON_PRIMARY_BG);
+        button.setTypeface(sansMedium);
+        button.setBackground(rounded(PRIMARY_BG, 18));
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(18), dp(13), dp(18), dp(13));
+        button.setClickable(true);
+        button.setElevation(dp(1));
+        button.setOnClickListener(v -> action.run());
+        return (TextView) pressable(button);
+    }
+
+    /** M3 extended FAB: 56dp circle, primary container, hand-drawn plus icon. */
     View fab(Runnable action) {
         FrameLayout fab = new FrameLayout(context);
         fab.setBackground(shape(PRIMARY_BG, 28));
@@ -283,7 +351,7 @@ final class Ui {
         return pressable(fab);
     }
 
-    // ------------------------------------------------------------ 手绘图标
+    // ------------------------------------------------------------ Hand-drawn icons
 
     static final int ICON_HOME = 0;
     static final int ICON_MODULES = 1;
@@ -294,6 +362,12 @@ final class Ui {
         Glyph glyph = new Glyph(context, type, color);
         glyph.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
         return glyph;
+    }
+
+    void tintIcon(View view, int color) {
+        if (view instanceof Glyph) {
+            ((Glyph) view).setColor(color);
+        }
     }
 
     private static final class Glyph extends View {
@@ -309,6 +383,11 @@ final class Ui {
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
             paint.setStrokeWidth(sizeDpStub());
+        }
+
+        void setColor(int color) {
+            paint.setColor(color);
+            invalidate();
         }
 
         private float sizeDpStub() {

@@ -9,8 +9,8 @@ endif
 
 include $(PLATFORM_CONFIG)
 
-# 内核镜像由使用者自备（仓库不收录厂商内核）：只有 clean/help 不需要它。
-ifeq ($(filter clean help layout-check,$(or $(MAKECMDGOALS),all)),)
+# Kernel image is supplied by the user (vendor kernels are not distributed): only clean/help/payload targets do not need it.
+ifeq ($(filter clean help layout-check outer_shell.bin inner_shell.bin,$(or $(MAKECMDGOALS),all)),)
 ifeq ($(wildcard $(KERNEL_IMAGE)),)
 $(error 缺少内核镜像 "$(KERNEL_IMAGE)"：把目标设备的 kernel 放到该路径，或改 platforms/$(PLATFORM).mk 里的 KERNEL_IMAGE；步骤见 docs/porting.md)
 endif
@@ -119,7 +119,7 @@ hook-service-xox:
 	$(MAKE) -C examples/xox/hook-service verify
 
 # ============================================================
-# 内层壳 (inner shell) - 加载到平台配置的 Arrogance 保留区
+# Inner shell - loaded into the platform-configured Arrogance reserved region
 # ============================================================
 
 INNER_SRCS := age_header.S age_main.c resident/age_resident_entry.S
@@ -182,7 +182,7 @@ $(INNER_KERNEL_OBJ): $(KERNEL_STAGE)
 		kernel $(abspath $@)
 
 # ============================================================
-# 外层壳 (outer shell) - ABL Kernel 区 0xA8000000
+# Outer shell - ABL Kernel region 0xA8000000
 # ============================================================
 
 OUTER_SRCS := outer_header.S outer_main.c
@@ -227,7 +227,7 @@ outer_shell.elf: $(OUTER_OBJS) outer.ld
 
 outer_shell.bin: outer_shell.elf
 	$(OBJCOPY) -O binary $< $@
-	# 填充到 16KB
+	# Pad to 16 KB
 	@if [ $$(wc -c < $@) -gt $(OUTER_SIZE) ]; then \
 		echo "ERROR: outer shell > 16KB"; exit 1; \
 	fi
@@ -235,7 +235,7 @@ outer_shell.bin: outer_shell.elf
 		cat $@ - > $@.padded && mv $@.padded $@
 
 # ============================================================
-# 固件拼接
+# Firmware assembly
 # ============================================================
 
 arrogance_firmware.bin: outer_shell.bin inner_shell.bin $(KERNEL_STAGE)

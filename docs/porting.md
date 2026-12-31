@@ -98,6 +98,26 @@ make PLATFORM=<dev> layout-check RUNTIME_DTB=/tmp/fdt.bin
 
 脚本会检查：AGE 与模块堆都在内核区内、互不重叠、不被厂商保留区覆盖。
 
+### 自动扫描推荐布局
+
+新设备不要直接猜地址。把设备的 runtime DTB 取回来后，可以用扫描脚本从
+RAM 中扣除 reserved、initrd 和内核窗口，自动挑选 2 MiB 对齐、位于内核区内
+的 AGE stage，并在独立的 1 GiB L1 slot 中挑选模块堆：
+
+```bash
+python3 scripts/plan_memory_layout.py \
+  --runtime-dtb /tmp/fdt.bin \
+  --kernel-start 0x<内核加载基址> \
+  --kernel-size 0x<Kernel region 大小> \
+  --age-size 0x03E00000 \
+  --heap-size 0x0C800000
+```
+
+脚本会直接输出可写入 `platforms/<dev>.mk` 的布局字段，并用
+`validate_runtime_layout` 复核结果。已知内核镜像大小时可传
+`--kernel-image-size`；`--kernel-window` 指定最小内核窗口。若扫描不到满足
+约束的空闲块，脚本会失败并提示，而不是生成会与保留区或页表槽位冲突的布局。
+
 ---
 
 ## 4. DTB 保留区与交接

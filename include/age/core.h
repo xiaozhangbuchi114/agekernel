@@ -133,7 +133,7 @@ age_status_t age_service_generation(
     uint32_t method_id,
     uint64_t *generation_out);
 
-/* 服务提供者快照，用于向控制平面回报「某个 API 来自哪个模块」。 */
+/* Service provider snapshot reported to the control plane to identify which module owns an API. */
 struct age_service_info {
     struct age_uuid uuid;
     uint32_t interface_version;

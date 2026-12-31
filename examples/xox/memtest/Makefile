@@ -20,7 +20,7 @@ CFLAGS := --target=aarch64-none-elf -std=gnu11 -Os -Wall -Wextra -Werror
 CFLAGS += -ffreestanding -nostdlib -fno-builtin -fno-stack-protector
 CFLAGS += -fno-pic -fno-pie -I$(ROOT)/include
 CFLAGS += -MMD -MP
-# 测试范围：0 = 全都测，1 = 只测模块堆，2 = 只测物理内存。
+# Test scope: 0 = all, 1 = module heap only, 2 = physical memory only.
 MODE ?= 0
 CFLAGS += -DMEMTEST_MODE=$(MODE)
 ifeq ($(KCFI),1)

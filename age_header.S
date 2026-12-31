@@ -1,10 +1,10 @@
-// age_header.S - ARM64 Linux 内核头伪装
-// 目的：让 ABL/TrustZone 认为这是一个合法的 Linux 内核镜像
+// age_header.S - ARM64 Linux kernel header shim
+// Purpose: make ABL/TrustZone treat this as a valid Linux kernel image
 //
-// 标准 ARM64 Image 头格式（64 字节）：
-//   code0/code1: 可执行指令
-//   text_offset: 内核 text 段相对加载地址的偏移（标准 0x80000）
-//   image_size:  镜像有效大小
+// Standard ARM64 Image header layout (64 bytes):
+//   code0/code1: executable instructions
+//   text_offset: kernel text offset relative to load address (typically 0x80000)
+//   image_size:  effective image size
 //   magic:       "ARM\x64" = 0x644D5241
 
 .section .text.boot, "ax"
@@ -14,7 +14,7 @@
 
 arm64_header_trampoline:
     // === ARM64 Linux Image Header (64 bytes) ===
-    // code0: b . + 0x40  (跳转到 64 字节后的跳板代码)
+    // code0: b . + 0x40  (branch to trampoline after the 64-byte header)
     .word 0x14000010
 
     // code1: nop
@@ -23,7 +23,7 @@ arm64_header_trampoline:
     // text_offset = 0
     .quad 0x00000000
 
-    // image_size = 0（由 boot.img 头决定，ABL 不读此字段）
+    // image_size = 0 (boot.img header determines it; ABL does not read this field)
     .quad 0x00000000
 
     // flags = 0
@@ -40,23 +40,23 @@ arm64_header_trampoline:
     // res5 = 0
     .word 0x00000000
 
-    // 确保整个头正好是 64 字节
+    // Ensure the header is exactly 64 bytes
     .balign 64
 
-    // === 跳板代码 ===
-    // ABL 跳转时 x0 = DTB 地址，先保存
+    // === Trampoline code ===
+    // ABL passes the DTB address in x0 on entry; save it first
     adrp x11, dtb_addr_from_abl
     add  x11, x11, #:lo12:dtb_addr_from_abl
     str  x0, [x11]
 
-    // 跳转到 age_main
+    // Jump to age_main
     adr  x0, age_main
     br   x0
 
 .size arm64_header_trampoline, . - arm64_header_trampoline
 
 .section .data.boot, "aw"
-// ABL 传递的 DTB 地址（x0 寄存器）
+// DTB address passed by ABL (x0 register)
 .global dtb_addr_from_abl
 .balign 8
 dtb_addr_from_abl:

@@ -16,9 +16,11 @@ age_status_t age_xox_image_authenticate(
     if (status != AGE_OK)
         return status;
     /*
-     * 签名是可选的：镜像里没有签名区就直接接受，方便直接分发模块。
-     * 只有当镜像带了签名、且宿主声明具备校验能力时才真正验签；
-     * 验签失败仍按失败处理，不会“有签名就跳过”。
+     * Signatures are optional: accept images without a signature section so
+     * modules can be distributed directly. Verify only when the image carries
+     * a signature and the host advertises verification support; verification
+     * failures are always fatal and never skipped just because a signature is
+     * present.
      */
     if (view.header->signature_size &&
         (core->host.capabilities & AGE_HOST_CAP_XOX_VERIFY) &&

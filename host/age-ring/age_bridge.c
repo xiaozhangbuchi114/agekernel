@@ -155,9 +155,10 @@ static age_status_t ring_call(struct age_ipc_ring *ring, uint32_t opcode,
 }
 
 /*
- * 节点在磁盘上不常驻：先用 mknod 在隐藏路径建一个，open 后立即 unlink。
- * 打开期间文件依然有效（misc 设备按 major 10 + 固定 minor 查找），
- * 但 /dev 与目录里都看不到它。
+ * The node is not persistent on disk: create one at a hidden path with mknod
+ * and unlink it immediately after open. It stays valid while open (misc
+ * devices resolve by major 10 + fixed minor), but it is invisible in /dev and
+ * the directory.
  */
 static int open_node(void)
 {
@@ -293,7 +294,7 @@ static void hexdump(const uint8_t *data, uint32_t size)
 	}
 }
 
-/* 在 /proc/<pid>/maps 里找第一个名字包含 filter 的映射。 */
+/* Find the first mapping in /proc/<pid>/maps whose name contains filter. */
 static int find_mapping(unsigned pid, const char *filter, uint64_t *base,
 			uint64_t *size)
 {
@@ -324,10 +325,10 @@ static int find_mapping(unsigned pid, const char *filter, uint64_t *base,
 }
 
 /*
- * 用 pagemap 把目标进程的虚拟地址换成物理地址。root 下才能看到 PFN，
- * 普通进程读到的位全为 0。
+ * Translate a target process VA to a physical address via pagemap. PFNs are
+ * visible only to root; unprivileged processes read zeroed bits.
  */
-/* pagemap 批量缓存：一次 pread 取 512 项（覆盖 2 MiB），避免每页一次 syscall。 */
+/* Batch pagemap cache: fetch 512 entries (2 MiB) per pread to avoid one syscall per page. */
 #define PAGEMAP_CACHE_ENTRIES 512U
 
 static int pagemap_lookup(unsigned pid, uint64_t va, uint64_t *entry_out)
@@ -375,12 +376,12 @@ static int va_to_pa(unsigned pid, uint64_t va, uint64_t *pa)
 		printf("pagemap va=%#llx unreadable\n", (unsigned long long)va);
 		return -1;
 	}
-	if (!(entry & (1ULL << 63))) { /* 页未驻留 */
+	if (!(entry & (1ULL << 63))) { /* page not present */
 		printf("pagemap va=%#llx raw=%#llx not-present\n",
 		       (unsigned long long)va, (unsigned long long)entry);
 		return -1;
 	}
-	if (entry & (1ULL << 62)) { /* 被换出 */
+	if (entry & (1ULL << 62)) { /* swapped out */
 		printf("pagemap va=%#llx raw=%#llx swapped\n",
 		       (unsigned long long)va, (unsigned long long)entry);
 		return -1;
@@ -420,7 +421,7 @@ static age_status_t phys_read(struct age_ipc_region *ipc, uint64_t pa,
 			    buffer, size, &actual);
 }
 
-/* 按页分段读目标进程的虚拟地址空间，返回实际读到的字节数。 */
+/* Read a target process VA in page chunks; returns bytes actually read. */
 static int read_va(struct age_ipc_region *ipc, unsigned pid, uint64_t va,
 		   uint8_t *out, uint32_t size)
 {
@@ -1064,7 +1065,7 @@ int main(int argc, char **argv)
 			close_window(ipc);
 			return 1;
 		}
-		/* 读同一个文件的另一种途径：pread 会拿到页缓存里的同一页。 */
+		/* Alternative way to read the same file: pread sees the same page-cache page. */
 		if (pread(fd, via_pread, sizeof(via_pread), 0) != (ssize_t)sizeof(via_pread))
 			memset(via_pread, 0, sizeof(via_pread));
 
@@ -1085,8 +1086,9 @@ int main(int argc, char **argv)
 		       memcmp(mapping, before, sizeof(before)) ? "yes" : "no",
 		       memcmp(via_pread, before, sizeof(before)) ? "yes" : "no");
 
-		/* 把这一页从页缓存里丢掉再读：如果回退成磁盘内容，说明
-		 * 内核从未把这页标脏，也就不会写回磁盘。 */
+		/* Drop this page from the page cache and read again: if the content
+		 * reverts to disk data, the kernel never marked the page dirty and
+		 * will not write it back. */
 		munmap(mapping, 4096);
 		if (posix_fadvise(fd, 0, 4096, POSIX_FADV_DONTNEED) == 0) {
 			uint8_t after_evict[8];

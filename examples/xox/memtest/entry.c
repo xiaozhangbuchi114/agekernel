@@ -1,29 +1,34 @@
 /*
- * XOX 内存能力自检模块。
+ * XOX memory capability self-test module.
  *
- * 目标是把 AGE 提供给模块的内存接口逐个跑一遍，并把结果编码进入口返回值：
- * 调用方看到 `load status=0` 表示全通过，看到负数就是第一个失败步骤的状态码，
- * 因此不需要额外的日志通道就能在控制平面上区分「哪一项能力没生效」。
+ * Exercises each memory interface AGE exposes to modules and encodes the
+ * result in the entry return value: `load status=0` means every check passed,
+ * while a negative value is the status code of the first failed step. This
+ * lets the control plane identify the failing capability without an extra log
+ * channel.
  *
- * 步骤与返回码：
- *   START 阶段
- *     1. memory_alloc(256, 16)     失败 -> 直接返回该状态码
- *     2. 写入/回读自有内存        不一致 -> 返回 AGE_ECORRUPT
- *     3. phys_write(临时页, 模式) 失败 -> 返回该状态码（无 kernel profile 时为 AGE_EINVAL）
- *     4. phys_read 回读并比对      不一致 -> 返回 AGE_ECORRUPT
- *     5. memory_free               失败 -> 返回该状态码
- *   全部通过返回 AGE_OK。
+ * Steps and return codes:
+ *   START phase
+ *     1. memory_alloc(256, 16)     fail -> return that status code
+ *     2. write/read back own memory mismatch -> return AGE_ECORRUPT
+ *     3. phys_write(scratch page, pattern) fail -> return that status code
+ *        (AGE_EINVAL without a kernel profile)
+ *     4. phys_read read back and compare mismatch -> return AGE_ECORRUPT
+ *     5. memory_free               fail -> return that status code
+ *   Return AGE_OK when every check passes.
  */
 #include "age/xox_format.h"
 
-/* AGE 保留区内的空白页：IPC 窗口 0xAF000000 + 12 MiB，尾部 4 KiB 是启动 trace，
- * 这一页紧邻其前，固件没有使用，可当临时区做写入/回读验证。 */
-/* 测试范围：1 = 只测模块堆，2 = 只测物理内存，其他值 = 两者都测。 */
+/* Unused page inside the AGE reserved region: the IPC window is at
+ * 0xAF000000 + 12 MiB, with the boot trace occupying the final 4 KiB. This
+ * page immediately precedes it and is unused by firmware, so it is safe for
+ * write/read-back testing. */
+/* Test scope: 1 = module heap only, 2 = physical memory only, other = both. */
 #ifndef MEMTEST_MODE
 #define MEMTEST_MODE 0
 #endif
 
-/* 本模块对外提供的方法：一次 ASE_OK 的 echo，用来证明 service_publish 可用。 */
+/* Method exported by this module: an echo returning AGE_OK to demonstrate service_publish. */
 static age_status_t memtest_echo(struct age_call_context *call,
                                  void *implementation_context,
                                  const void *request, size_t request_size,
@@ -61,8 +66,9 @@ static void memtest_publish(const struct age_xox_runtime *runtime,
     raw = (unsigned char *)&descriptor;
     for (index = 0; index < sizeof(descriptor); ++index)
         raw[index] = 0;
-    /* 固定 UUID：b7c9c3a0-51a2-44d9-9a2e-0a2f6d4c9d31 的最后一个字节换成 0x32，
-     * 与模块身份区分开，避免与 manifest 混淆。 */
+    /* Fixed UUID: same as b7c9c3a0-51a2-44d9-9a2e-0a2f6d4c9d31 but with the
+     * final byte changed to 0x32, keeping it distinct from the module identity
+     * and manifest. */
     {
         static const unsigned char uuid[16] = {
             0xb7, 0xc9, 0xc3, 0xa0, 0x51, 0xa2, 0x44, 0xd9,

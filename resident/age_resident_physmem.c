@@ -9,7 +9,7 @@ static void age_resident_phys_copy(void *destination,
     const uint8_t *in = source;
     size_t index = 0;
 
-    /* 按 8 字节搬运：逐字节版本在 1 MiB 读上只有 ~0.5 GiB/s。 */
+    /* Copy 8 bytes at a time: the byte-wise version reaches only ~0.5 GiB/s on 1 MiB reads. */
     for (; index + 8U <= size; index += 8U) {
         uint64_t word;
 
@@ -51,9 +51,11 @@ static void age_resident_api_free(void *context, void *address, size_t size)
                                size);
 }
 
-/* 无 kernel profile 时的物理访问范围。本机 RAM 不连续：低段从 0x80000000 起，
- * 主体在 0x8c0000000 附近（/proc/iomem 实测最高 0xaffdbf000），因此窗口按
- * 设备的真实顶端取；不连续空洞里是 MMIO，写之前需自行确认地址属于 RAM。 */
+/* Physical access range without a kernel profile. RAM on this device is
+ * non-contiguous: the low bank starts at 0x80000000, the main bank is around
+ * 0x8c0000000 (observed max 0xaffdbf000 in /proc/iomem), so the window uses
+ * the real top of RAM. Holes contain MMIO; verify an address is RAM before
+ * writing. */
 #define AGE_PHYS_DEFAULT_START 0x80000000ULL
 #define AGE_PHYS_DEFAULT_END 0xC00000000ULL
 
@@ -94,7 +96,7 @@ age_status_t age_resident_phys_read(void *context,
     if (!resident || (!buffer && size) || physical > UINT64_MAX - size ||
         !age_resident_phys_range(resident, physical, size, NULL, NULL))
         return AGE_EINVAL;
-    /* 线性预映射命中时直接 memcpy：不改 PTE、不发 TLB 失效。 */
+    /* On a linear pre-map hit, memcpy directly: no PTE update and no TLB invalidation. */
     if (age_mmu_linear_window(physical, size, &linear)) {
         age_resident_phys_copy(destination, linear, size);
         return AGE_OK;
@@ -108,8 +110,9 @@ age_status_t age_resident_phys_read(void *context,
 
         if (chunk > size)
             chunk = size;
-        /* 连续多页时只在首页建立映射，后续只重写 PTE 并失效一次；
-         * 整段读完再统一解映射，避免每页两次全屏障。 */
+        /* For consecutive pages, map only the first page; subsequent pages just
+         * rewrite the PTE and invalidate once. Unmap after the whole span to
+         * avoid two full barriers per page. */
         status = age_mmu_phys_window_active()
             ? age_mmu_remap_ram_page(page, &mapped)
             : age_mmu_map_ram_page(page, &mapped);
@@ -212,8 +215,9 @@ age_status_t age_resident_kernel_profile_install(
     backend.live_epoch = NULL;
     age_trace_default_policy(&policy);
     policy.flags |= AGE_TRACE_ALLOW_PHYS_WRITE;
-    /* 本 resident 自己按 RAM 窗口校验地址：profile 未安装时不应直接禁用
-     * 物理读写，age_mmu_map_ram_page 并不需要 profile。 */
+    /* The resident validates addresses against the RAM window itself: when no
+     * profile is installed, do not disable physical read/write because
+     * age_mmu_map_ram_page does not need a profile. */
     policy.flags &= ~(AGE_TRACE_REQUIRE_PROFILE |
                       AGE_TRACE_REQUIRE_PHYS_RANGE);
     status = age_trace_init(&resident->trace, &backend, &policy, profile);

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_title">AGE</string>
+    <string name="app_badge">EL1</string>
     <string name="nav_home">首页</string>
     <string name="nav_modules">模块</string>
     <string name="nav_apis">接口</string>
@@ -28,12 +29,19 @@
     <string name="action_deploy">部署 bridge</string>
     <string name="action_refresh">刷新</string>
 
+    <string name="card_bootpatch">修补 boot</string>
+    <string name="bootpatch_no_root">无需 root</string>
+    <string name="action_patch_boot">选择 boot.img 并修补</string>
+    <string name="bootpatch_idle">尚未选择 boot 镜像</string>
+    <string name="bootpatch_working">正在修补 boot.img…</string>
+    <string name="bootpatch_done">已保存到 %1$s</string>
+    <string name="bootpatch_failed">修补失败：%1$s</string>
+
     <string name="modules_empty">暂无模块</string>
     <string name="action_uninstall">卸载</string>
     <string name="fab_install">上传并运行</string>
     <string name="stored_modules">已保存模块：%1$d</string>
     <string name="action_restore">全部重载</string>
-    <string name="restore_hint">AGE 重启后会自动重载这些模块。</string>
 
     <string name="api_native">原生 API</string>
     <string name="api_xox">XOX 运行时 API</string>

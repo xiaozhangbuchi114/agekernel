@@ -86,10 +86,10 @@ static uint64_t age_mmu_phys_l2[AGE_MMU_ENTRIES]
     __attribute__((aligned(4096)));
 static uint64_t age_mmu_phys_l3[AGE_MMU_ENTRIES]
     __attribute__((aligned(4096)));
-/* 线性预映射：每个 L2 表覆盖 1 GiB，用 2 MiB block 描述符。 */
+/* Linear pre-map: each L2 table covers 1 GiB using 2 MiB block descriptors. */
 #define AGE_MMU_LINEAR_L2_COUNT \
     ((uint32_t)(AGE_LINEAR_PHYS_SIZE / (1024ULL * 1024ULL * 1024ULL)))
-/* L1 共 512 项，线性段从 128 GiB 开始，数量必须装得下。 */
+/* L1 has 512 entries; the linear range starts at 128 GiB and must fit in the remaining slots. */
 _Static_assert(AGE_LINEAR_VA_BASE % (1024ULL * 1024ULL * 1024ULL) == 0,
                "linear base must be 1 GiB aligned");
 _Static_assert(128U + AGE_MMU_LINEAR_L2_COUNT <= AGE_MMU_ENTRIES,
@@ -372,8 +372,9 @@ age_status_t age_mmu_map_device(uint64_t address, size_t size)
     return AGE_OK;
 }
 
-/* 只失效窗口这一条 VA 即可：vmalle1is 会刷掉所有核上全部 EL1 表项，
- * 每读一页成本过高。vae1is 按 VA 精确失效，效果足够且便宜很多。 */
+/* Only invalidate the window VA: vmalle1is flushes every EL1 entry on all
+ * CPUs and is too expensive per page. vae1is invalidates precisely by VA,
+ * which is sufficient and much cheaper. */
 static void age_mmu_invalidate_window(void)
 {
     uint64_t va = (uint64_t)AGE_PHYS_WINDOW_ADDR;
@@ -430,7 +431,7 @@ age_status_t age_mmu_unmap_ram_page(void)
     return AGE_OK;
 }
 
-/* 2 MiB block 描述符：L1/L2 表项 bit[1:0]=0b01。 */
+/* 2 MiB block descriptor: L1/L2 entry bits[1:0]=0b01. */
 static uint64_t age_mmu_block_descriptor_at(uint64_t physical)
 {
     return (physical & AGE_MMU_ADDRESS_MASK) |
@@ -441,9 +442,9 @@ static uint64_t age_mmu_block_descriptor_at(uint64_t physical)
 }
 
 /*
- * 把 [AGE_LINEAR_PHYS_BASE, +AGE_LINEAR_PHYS_SIZE) 一次性映射到
- * AGE_LINEAR_VA_BASE 起的一段 VA。每张 L2 表覆盖 1 GiB，全部用 2 MiB block。
- * 完成后物理读写不再需要改 PTE 或发 TLB 失效。
+ * Map [AGE_LINEAR_PHYS_BASE, +AGE_LINEAR_PHYS_SIZE) once to the VA range at
+ * AGE_LINEAR_VA_BASE. Each L2 table covers 1 GiB using 2 MiB blocks. After
+ * this, physical access needs no PTE updates or TLB invalidations.
  */
 static void age_mmu_install_linear(void)
 {

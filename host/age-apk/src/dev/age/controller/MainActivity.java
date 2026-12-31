@@ -1,12 +1,16 @@
 package dev.age.controller;
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -17,36 +21,44 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * AGE 控制器。
+ * AGE controller.
  *
- * 三页：运行信息、模块、接口。界面文案全部走 res/values(-zh)，跟随系统语言。
- * 模块会存一份在自己的私有目录，AGE 重启（新的 boot generation）后自动重装。
+ * Three pages: runtime info, modules, and API. All UI text is resolved from
+ * res/values(-zh) and follows the system language. Modules are stored in the
+ * app's private directory and reloaded after AGE restarts with a new boot
+ * generation.
  */
 public final class MainActivity extends Activity {
     private static final int REQUEST_PICK_MODULE = 0x41;
+    private static final int REQUEST_PICK_BOOT = 0x42;
     private static final String PREFS = "age";
     private static final String PREF_RESTORED_GENERATION = "restored_generation";
 
-    /** 原生 IPC 操作码，与 age_ipc_opcode 一致。 */
+    /** Native IPC opcodes matching age_ipc_opcode. */
     private static final String[] NATIVE_OPCODES = {
             "PING", "GET_INFO", "XOX_LOAD", "XOX_UNLOAD", "XOX_LIST",
             "MARK_STABLE", "SERVICE_CALL", "ASYNC_SERVICE_REGISTER",
             "ASYNC_SERVICE_UNREGISTER", "LOG_READ", "XOX_UPDATE",
     };
-    /** 界面实测可用（控制器真的调用过）的前 5 个。 */
+    /** First five opcodes exercised by the controller UI. */
     private static final int NATIVE_VERIFIED = 5;
 
-    /** struct age_xox_runtime 的 35 个成员，顺序与头文件一致。 */
+    /** The 35 members of struct age_xox_runtime, in header order. */
     private static final String[][] XOX_GROUPS = {
             {"service", "service_publish", "service_acquire", "service_unpublish",
                     "service_call", "query_interface"},
@@ -64,7 +76,7 @@ public final class MainActivity extends Activity {
                     "handle_close"},
     };
     private static final int XOX_API_TOTAL = 35;
-    /** 需要 kernel profile 才能工作的项（未安装时返回 EINVAL/ENOTSUP）。 */
+    /** Items that need a kernel profile (return EINVAL/ENOTSUP when absent). */
     private static final String[] XOX_NEEDS_PROFILE = {
             "kernel_profile_install", "process_root", "task_open", "memory_regions",
     };
@@ -104,6 +116,9 @@ public final class MainActivity extends Activity {
     private boolean bridgeDeployed;
     private String lastAction = "";
     private boolean restoring;
+    private String bootPatchStatus = "";
+    private boolean bootPatchBusy;
+    private boolean bootPatchFailed;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -121,7 +136,7 @@ public final class MainActivity extends Activity {
         refresh();
     }
 
-    // ---------------------------------------------------------------- 外壳
+    // ---------------------------------------------------------------- Shell
 
     private View buildShell() {
         LinearLayout root = kit.vertical();
@@ -138,17 +153,29 @@ public final class MainActivity extends Activity {
 
     private View buildAppBar() {
         LinearLayout bar = kit.horizontal();
-        bar.setPadding(kit.dp(20), kit.dp(18), kit.dp(20), kit.dp(10));
-        bar.addView(kit.title(getString(R.string.app_title), 24f),
-                new LinearLayout.LayoutParams(0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        bar.setPadding(kit.dp(22), kit.dp(22), kit.dp(22), kit.dp(8));
+
+        LinearLayout brand = kit.vertical();
+        TextView title = kit.bold(getString(R.string.app_title), 27f, Ui.TEXT);
+        title.setLetterSpacing(0.12f);
+        brand.addView(title);
+        bar.addView(brand, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        bar.addView(kit.chip(getString(R.string.app_badge),
+                Ui.ON_PRIMARY_BG, Ui.PRIMARY_BG));
         return bar;
     }
 
     private View buildNavBar() {
+        FrameLayout wrapper = new FrameLayout(this);
+        wrapper.setBackgroundColor(Ui.BG);
+        wrapper.setPadding(kit.dp(12), kit.dp(6), kit.dp(12), kit.dp(12));
+
         navBar = kit.horizontal();
-        navBar.setBackgroundColor(0xFF1A181D);
-        navBar.setPadding(kit.dp(6), kit.dp(8), kit.dp(6), kit.dp(10));
+        navBar.setBackground(kit.rounded(Ui.CARD, 24, Ui.CARD_STROKE, 1));
+        navBar.setPadding(kit.dp(8), kit.dp(8), kit.dp(8), kit.dp(8));
+        navBar.setElevation(kit.dp(4));
 
         int[] icons = {Ui.ICON_HOME, Ui.ICON_MODULES, Ui.ICON_API};
         String[] labels = {getString(R.string.nav_home), getString(R.string.nav_modules),
@@ -164,12 +191,13 @@ public final class MainActivity extends Activity {
 
             LinearLayout pill = kit.horizontal();
             pill.setGravity(Gravity.CENTER);
-            pill.setPadding(kit.dp(14), kit.dp(3), kit.dp(14), kit.dp(3));
+            pill.setPadding(kit.dp(16), kit.dp(5), kit.dp(16), kit.dp(5));
             View icon = kit.icon(icons[index], Ui.MUTED, 22);
             pill.addView(icon);
             item.addView(pill);
 
-            TextView label = kit.text(labels[index], 11.5f, Ui.MUTED);
+            TextView label = kit.title(labels[index], 11f);
+            label.setTextColor(Ui.MUTED);
             LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -183,7 +211,10 @@ public final class MainActivity extends Activity {
             navBar.addView(item, new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         }
-        return navBar;
+        wrapper.addView(navBar, new FrameLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        return wrapper;
     }
 
     private void selectTab(int tab) {
@@ -192,11 +223,11 @@ public final class MainActivity extends Activity {
             boolean selected = index == tab;
             android.graphics.drawable.GradientDrawable pillShape =
                     new android.graphics.drawable.GradientDrawable();
-            pillShape.setCornerRadius(kit.dp(16));
-            pillShape.setColor(selected ? 0xFF4A4458 : 0x00000000);
+            pillShape.setCornerRadius(kit.dp(18));
+            pillShape.setColor(selected ? Ui.PRIMARY_BG : 0x00000000);
             navPills[index].setBackground(pillShape);
-            navLabels[index].setTextColor(selected ? Ui.TEXT : Ui.MUTED);
-            navIcons[index].invalidate();
+            navLabels[index].setTextColor(selected ? Ui.ON_PRIMARY_BG : Ui.MUTED);
+            kit.tintIcon(navIcons[index], selected ? Ui.ON_PRIMARY_BG : Ui.MUTED);
         }
 
         pageHost.removeAllViews();
@@ -233,19 +264,19 @@ public final class MainActivity extends Activity {
     }
 
     private void buildPages() {
-        homeScroll = buildScrollPage();
+        homeScroll = buildScrollPage(28);
         homeContent = (LinearLayout) homeScroll.getChildAt(0);
-        modulesScroll = buildScrollPage();
+        modulesScroll = buildScrollPage(96);
         modulesContent = (LinearLayout) modulesScroll.getChildAt(0);
-        apiScroll = buildScrollPage();
+        apiScroll = buildScrollPage(28);
         apiContent = (LinearLayout) apiScroll.getChildAt(0);
     }
 
-    private ScrollView buildScrollPage() {
+    private ScrollView buildScrollPage(int bottomDp) {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout content = kit.vertical();
-        content.setPadding(kit.dp(16), kit.dp(4), kit.dp(16), kit.dp(96));
+        content.setPadding(kit.dp(18), kit.dp(6), kit.dp(18), kit.dp(bottomDp));
         scroll.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT));
@@ -262,7 +293,30 @@ public final class MainActivity extends Activity {
         }
     }
 
-    // ---------------------------------------------------------------- 首页
+    // ---------------------------------------------------------------- Home
+
+    private void addStat(LinearLayout parent, String label, String value, int index) {
+        LinearLayout tile = kit.vertical();
+        tile.setBackground(kit.rounded(Ui.CARD_HIGH, 14, Ui.CARD_STROKE, 1));
+        tile.setPadding(kit.dp(12), kit.dp(10), kit.dp(12), kit.dp(10));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        if (index > 0) {
+            params.leftMargin = kit.dp(8);
+        }
+        tile.setLayoutParams(params);
+        tile.addView(kit.text(label, 11f, Ui.MUTED));
+        TextView valueView = kit.title(value, 14.5f);
+        valueView.setSingleLine(true);
+        valueView.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        valueParams.topMargin = kit.dp(4);
+        valueView.setLayoutParams(valueParams);
+        tile.addView(valueView);
+        parent.addView(tile);
+    }
 
     private void renderHome() {
         LinearLayout content = homeContent;
@@ -270,6 +324,11 @@ public final class MainActivity extends Activity {
 
         boolean ready = lastStatus != null && lastStatus.number("runtime") == 2;
         LinearLayout statusCard = kit.card();
+        statusCard.setBackground(kit.rounded(
+                ready ? 0xFF151F19 : (lastStatus != null ? Ui.CARD : 0xFF201A1E),
+                20,
+                ready ? 0xFF2A4433 : (lastStatus != null ? Ui.CARD_STROKE : 0xFF3A2A32),
+                1));
         LinearLayout body = kit.cardBody(statusCard, null);
 
         LinearLayout headline = kit.horizontal();
@@ -278,43 +337,111 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         gap.leftMargin = kit.dp(10);
-        TextView headlineText = kit.title(getString(ready
-                ? R.string.state_running : R.string.state_disconnected), 18f);
+        TextView headlineText = kit.bold(getString(ready
+                ? R.string.state_running : R.string.state_disconnected), 20f,
+                Ui.TEXT);
         headlineText.setLayoutParams(gap);
         headline.addView(headlineText);
         body.addView(headline);
 
         if (lastStatus != null) {
-            kit.row(body, getString(R.string.label_abi),
-                    abiLabel((int) lastStatus.number("abi")), Ui.TEXT);
-            kit.row(body, getString(R.string.label_generation),
-                    "g" + lastStatus.number("generation"), Ui.TEXT);
-            kit.row(body, getString(R.string.label_cpu),
-                    "0x" + Long.toHexString(lastStatus.number("mpidr")), Ui.TEXT);
-            kit.row(body, getString(R.string.label_modules),
-                    String.valueOf(lastStatus.number("modules")), Ui.TEXT);
+            LinearLayout rowOne = kit.horizontal();
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            rowParams.topMargin = kit.dp(14);
+            rowOne.setLayoutParams(rowParams);
+            addStat(rowOne, getString(R.string.label_abi),
+                    abiLabel((int) lastStatus.number("abi")), 0);
+            addStat(rowOne, getString(R.string.label_generation),
+                    "g" + lastStatus.number("generation"), 1);
+            body.addView(rowOne);
+
+            LinearLayout rowTwo = kit.horizontal();
+            LinearLayout.LayoutParams rowTwoParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            rowTwoParams.topMargin = kit.dp(8);
+            rowTwo.setLayoutParams(rowTwoParams);
+            addStat(rowTwo, getString(R.string.label_modules),
+                    String.valueOf(lastStatus.number("modules")), 0);
+            addStat(rowTwo, getString(R.string.label_cpu),
+                    "0x" + Long.toHexString(lastStatus.number("mpidr")), 1);
+            body.addView(rowTwo);
         } else {
-            kit.row(body, getString(R.string.state_error),
-                    lastError == null ? getString(R.string.not_connected) : lastError,
-                    Ui.ERR);
+            TextView reason = kit.text(lastError == null
+                            ? getString(R.string.not_connected) : lastError,
+                    12.5f, Ui.ERR);
+            reason.setBackground(kit.rounded(Ui.ERR_BG, 12, 0xFF5B2B2B, 1));
+            reason.setPadding(kit.dp(12), kit.dp(10), kit.dp(12), kit.dp(10));
+            reason.setLineSpacing(0f, 1.15f);
+            reason.setSingleLine(false);
+            reason.setHorizontallyScrolling(false);
+            LinearLayout.LayoutParams reasonParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            reasonParams.topMargin = kit.dp(12);
+            reason.setLayoutParams(reasonParams);
+            body.addView(reason);
         }
         content.addView(statusCard);
         kit.animateItemIn(statusCard, 0);
 
-        LinearLayout memoryCard = kit.card();
-        LinearLayout memoryBody = kit.cardBody(memoryCard, getString(R.string.card_memory));
+        LinearLayout bootCard = kit.card();
+        LinearLayout bootBody = kit.cardBody(bootCard, null);
+        LinearLayout bootHeader = kit.horizontal();
+        bootHeader.addView(kit.title(getString(R.string.card_bootpatch), 16f),
+                new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        bootHeader.addView(kit.chip(getString(R.string.bootpatch_no_root),
+                Ui.OK, Ui.OK_BG));
+        bootBody.addView(bootHeader);
+
+        String stateText = bootPatchStatus.isEmpty()
+                ? getString(R.string.bootpatch_idle) : bootPatchStatus;
+        TextView bootState = kit.text(stateText, 12.5f,
+                bootPatchFailed ? Ui.ERR : bootPatchBusy ? Ui.WARN : Ui.MUTED);
+        bootState.setBackground(kit.rounded(
+                bootPatchFailed ? Ui.ERR_BG : Ui.CARD_HIGH, 12,
+                bootPatchFailed ? 0xFF5B2B2B : Ui.CARD_STROKE, 1));
+        bootState.setPadding(kit.dp(12), kit.dp(10), kit.dp(12), kit.dp(10));
+        bootState.setLineSpacing(0f, 1.15f);
+        bootState.setSingleLine(false);
+        bootState.setHorizontallyScrolling(false);
+        LinearLayout.LayoutParams bootStateParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        bootStateParams.topMargin = kit.dp(12);
+        bootState.setLayoutParams(bootStateParams);
+        bootBody.addView(bootState);
+
+        TextView patchBoot = kit.primaryButton(getString(R.string.action_patch_boot),
+                this::pickBootImage);
+        LinearLayout.LayoutParams patchParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        patchParams.topMargin = kit.dp(14);
+        patchBoot.setLayoutParams(patchParams);
+        patchBoot.setEnabled(!bootPatchBusy);
+        patchBoot.setAlpha(bootPatchBusy ? 0.55f : 1f);
+        bootBody.addView(patchBoot);
+        content.addView(bootCard);
+        kit.animateItemIn(bootCard, 1);
+
+        int order = 2;
         if (lastStatus != null) {
+            LinearLayout memoryCard = kit.card();
+            LinearLayout memoryBody = kit.cardBody(memoryCard,
+                    getString(R.string.card_memory));
             addUsage(memoryBody, getString(R.string.label_arena),
                     lastStatus.number("arena_available"), lastStatus.number("arena_size"));
             addUsage(memoryBody, getString(R.string.label_xox_pool),
                     lastStatus.number("xox_pool_available"), lastStatus.number("xox_pool_size"));
             addUsage(memoryBody, getString(R.string.label_module_heap),
                     lastStatus.number("heap_available"), lastStatus.number("heap_size"));
-        } else {
-            memoryBody.addView(kit.text("—", 13.5f, Ui.MUTED));
+            content.addView(memoryCard);
+            kit.animateItemIn(memoryCard, order++);
         }
-        content.addView(memoryCard);
-        kit.animateItemIn(memoryCard, 1);
 
         LinearLayout channelCard = kit.card();
         LinearLayout channelBody = kit.cardBody(channelCard,
@@ -330,13 +457,24 @@ public final class MainActivity extends Activity {
                         bridgeDeployed ? Ui.OK : Ui.TEXT,
                         bridgeDeployed ? Ui.OK_BG : Ui.WARN_BG));
         if (!lastAction.isEmpty()) {
-            kit.row(channelBody, "", lastAction, Ui.MUTED);
+            TextView action = kit.text(lastAction, 11.5f, Ui.MUTED);
+            action.setBackground(kit.rounded(Ui.CARD_HIGH, 10));
+            action.setPadding(kit.dp(10), kit.dp(8), kit.dp(10), kit.dp(8));
+            action.setLineSpacing(0f, 1.1f);
+            action.setSingleLine(false);
+            LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            actionParams.topMargin = kit.dp(10);
+            action.setLayoutParams(actionParams);
+            channelBody.addView(action);
         }
+        channelBody.addView(kit.divider());
         LinearLayout actions = kit.horizontal();
         LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        actionParams.topMargin = kit.dp(10);
+        actionParams.topMargin = kit.dp(4);
         actions.setLayoutParams(actionParams);
         actions.addView(kit.tonalButton(getString(R.string.action_deploy),
                 this::deployBridge));
@@ -350,7 +488,7 @@ public final class MainActivity extends Activity {
         actions.addView(refresh);
         channelBody.addView(actions);
         content.addView(channelCard);
-        kit.animateItemIn(channelCard, 2);
+        kit.animateItemIn(channelCard, order);
     }
 
     private void addUsage(LinearLayout parent, String label, long available, long total) {
@@ -359,7 +497,7 @@ public final class MainActivity extends Activity {
         parent.addView(kit.bar(used, total));
     }
 
-    // ---------------------------------------------------------------- 模块
+    // ---------------------------------------------------------------- Modules
 
     private void renderModules() {
         LinearLayout content = modulesContent;
@@ -370,7 +508,6 @@ public final class MainActivity extends Activity {
         LinearLayout body = kit.cardBody(toolbar, null);
         body.addView(kit.title(getString(R.string.stored_modules, stored), 14.5f));
         if (stored > 0) {
-            body.addView(kit.text(getString(R.string.restore_hint), 12f, Ui.MUTED));
             LinearLayout actions = kit.horizontal();
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -429,7 +566,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    // ---------------------------------------------------------------- 接口
+    // ---------------------------------------------------------------- API
 
     private void renderApis() {
         LinearLayout content = apiContent;
@@ -479,7 +616,7 @@ public final class MainActivity extends Activity {
         if (lastStatus == null) {
             return states;
         }
-        // 需要 kernel profile 的项在未安装时不可用，按遍历顺序标记。
+        // Mark items that require a kernel profile as unavailable when it is not installed.
         int cursor = 0;
         for (String[] group : XOX_GROUPS) {
             for (int member = 1; member < group.length; member++) {
@@ -628,7 +765,7 @@ public final class MainActivity extends Activity {
         return false;
     }
 
-    // ---------------------------------------------------------------- 导出
+    // ---------------------------------------------------------------- Export
 
     private void exportApiDoc() {
         String markdown = buildApiDoc();
@@ -709,7 +846,99 @@ public final class MainActivity extends Activity {
         return doc.toString();
     }
 
-    // ---------------------------------------------------------------- 行为
+    // ---------------------------------------------------------------- Actions
+
+    private void pickBootImage() {
+        if (bootPatchBusy) {
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQUEST_PICK_BOOT);
+    }
+
+    private void patchBoot(Uri uri) {
+        bootPatchBusy = true;
+        bootPatchFailed = false;
+        bootPatchStatus = getString(R.string.bootpatch_working);
+        renderCurrentPage();
+        worker.execute(() -> {
+            File input = new File(getCacheDir(), "boot_input.img");
+            File output = new File(getCacheDir(), "age_boot_output.img");
+            String error = null;
+            String savedPath = null;
+            try {
+                bridge.copyFromUri(uri, input);
+                BootPatcher.patch(input, output);
+                savedPath = saveBootOutput(output);
+            } catch (IOException | RuntimeException | LinkageError exception) {
+                String message = exception.getMessage();
+                error = message == null ? exception.toString() : message;
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                input.delete();
+                //noinspection ResultOfMethodCallIgnored
+                output.delete();
+            }
+            final String finalError = error;
+            final String finalSaved = savedPath;
+            ui.post(() -> {
+                bootPatchBusy = false;
+                if (finalError != null) {
+                    bootPatchFailed = true;
+                    bootPatchStatus = getString(R.string.bootpatch_failed, finalError);
+                } else {
+                    bootPatchFailed = false;
+                    bootPatchStatus = getString(R.string.bootpatch_done, finalSaved);
+                }
+                Toast.makeText(this, bootPatchStatus, Toast.LENGTH_LONG).show();
+                renderCurrentPage();
+            });
+        });
+    }
+
+    private String saveBootOutput(File source) throws IOException {
+        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+                .format(new Date());
+        String displayName = "age_boot_" + stamp + ".img";
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+        ContentResolver resolver = getContentResolver();
+        Uri target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                values);
+        if (target == null) {
+            throw new IOException("无法创建 Downloads 输出文件");
+        }
+        boolean completed = false;
+        try (InputStream input = new FileInputStream(source);
+             OutputStream output = resolver.openOutputStream(target, "w")) {
+            if (output == null) {
+                throw new IOException("无法写入 Downloads 输出文件");
+            }
+            byte[] buffer = new byte[256 * 1024];
+            int read;
+            while ((read = input.read(buffer)) > 0) {
+                output.write(buffer, 0, read);
+            }
+            completed = true;
+        } catch (IOException exception) {
+            resolver.delete(target, null, null);
+            throw exception;
+        } finally {
+            if (completed) {
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(target, done, null, null);
+            }
+        }
+        return Environment.DIRECTORY_DOWNLOADS + "/" + displayName;
+    }
 
     private void pickModule() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -721,11 +950,17 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQUEST_PICK_MODULE || resultCode != RESULT_OK
-                || data == null || data.getData() == null) {
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
         Uri uri = data.getData();
+        if (requestCode == REQUEST_PICK_BOOT) {
+            patchBoot(uri);
+            return;
+        }
+        if (requestCode != REQUEST_PICK_MODULE) {
+            return;
+        }
         worker.execute(() -> {
             File cached = new File(getCacheDir(), "picked.xox");
             try {
@@ -791,7 +1026,7 @@ public final class MainActivity extends Activity {
                     bridge.load(entry.file);
                     loaded++;
                 } catch (IOException ignored) {
-                    // 已在运行（EEXIST）或镜像损坏，跳过继续。
+                    // Already running (EEXIST) or corrupted image: skip and continue.
                 }
             }
             lastAction = "restored " + loaded + "/" + entries.size();
@@ -799,7 +1034,7 @@ public final class MainActivity extends Activity {
         });
     }
 
-    /** AGE 进入新的 boot generation 后，把本地保存的模块重新装回去。 */
+    /** Reload locally stored modules after AGE enters a new boot generation. */
     private void autoRestore(AgeBridge.Status status) {
         if (status == null || restoring) {
             return;
@@ -821,7 +1056,7 @@ public final class MainActivity extends Activity {
                     bridge.load(entry.file);
                     loaded++;
                 } catch (IOException ignored) {
-                    // 跳过无法加载的条目。
+                    // Skip entries that fail to load.
                 }
             }
             prefs.edit().putLong(PREF_RESTORED_GENERATION, generation).apply();
@@ -937,7 +1172,7 @@ public final class MainActivity extends Activity {
         });
     }
 
-    // ---------------------------------------------------------------- 格式化
+    // ---------------------------------------------------------------- Formatting
 
     private static String abiLabel(int abi) {
         return ((abi >> 16) & 0xFFFF) + "." + (abi & 0xFFFF);

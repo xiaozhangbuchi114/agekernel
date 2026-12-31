@@ -19,12 +19,12 @@ _start:
     ldr  x9, [x9, :lo12:age_boot_stack_top_value]
     mov  sp, x9
 
-    // 保存 ABL 传来的 DTB (x0)
+    // Save DTB passed by ABL (x0)
     adrp x10, dtb_addr
     add  x10, x10, :lo12:dtb_addr
     str  x0, [x10]
 
-    // 跳转到外层壳主代码
+    // Jump to the outer shell main code
     adrp x0, outer_main
     add  x0, x0, :lo12:outer_main
     br   x0

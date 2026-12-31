@@ -17,7 +17,7 @@ from typing import Any
 MAGIC = 0x34584F58
 FORMAT_VERSION = (4 << 16) | 1
 def _read_abi_version() -> int:
-    """从 include/age/types.h 读取 AGE_ABI_VERSION，避免脚本与固件版本漂移。"""
+    """Read AGE_ABI_VERSION from include/age/types.h to keep script and firmware versions in sync."""
     header = Path(__file__).resolve().parent.parent / "include" / "age" / "types.h"
     try:
         text = header.read_text()
@@ -279,7 +279,7 @@ def pack_image(args: argparse.Namespace) -> dict[str, int | str]:
     elif args.signature_size is not None:
         signature = b"\0" * args.signature_size
     else:
-        # 签名可选：默认不签名，方便直接分发模块。
+        # Signing is optional: default to unsigned for easy module distribution.
         signature = b""
     if len(signature) > SIGNATURE_MAX:
         raise ValueError(f"signature size must be within 0..{SIGNATURE_MAX}")
@@ -352,7 +352,7 @@ def verify_image(blob: bytes) -> dict[str, int | str]:
     ]
     for offset, size, alignment, label in ranges:
         if not size:
-            # 空区域（典型是可选签名）只需落在镜像内，不必非要偏移 0。
+            # Empty regions (typically an optional signature) only need to lie within the image; offset 0 is not required.
             if offset and offset > len(blob):
                 raise ValueError(f"empty {label} must stay inside the image")
             continue

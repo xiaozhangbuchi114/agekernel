@@ -69,7 +69,7 @@ struct age_service_descriptor {
     uint32_t interface_version;
     uint32_t flags;
     uint64_t required_capabilities;
-    /* 文档字段：发布时必须提供，既用于控制台展示，也用于导出 API 文档。 */
+    /* Documentation fields: required on publish, used for console display and API doc export. */
     const char *name;
     const char *description;
 };

@@ -44,18 +44,18 @@
 #endif
 
 /*
- * 线性预映射：把 DRAM 在启动时一次性映射进 AGE 自己的地址空间。
- * 做了这一步之后，物理读写就是「固定 VA + 偏移」的 memcpy，
- * 运行期不再需要改 PTE、也不再需要任何 TLB 失效。
+ * Linear pre-map: map DRAM into AGE's address space once at boot.
+ * After this, physical access is just memcpy through a fixed VA + offset,
+ * with no PTE updates or TLB invalidations at runtime.
  *
- * VA 选在 128 GiB 处：AGE 自身用到的 L1 槽位只有 1/2/35
- * （物理窗口、镜像、模块堆），与这里不冲突。
+ * VA starts at 128 GiB: AGE uses L1 slots 1/2/35 (physical window, image,
+ * module heap), so there is no conflict with this range.
  */
 #ifndef AGE_LINEAR_PHYS_BASE
 #define AGE_LINEAR_PHYS_BASE 0x80000000ULL
 #endif
 #ifndef AGE_LINEAR_PHYS_SIZE
-/* 0x80000000..0xC00000000，46 GiB：覆盖本机全部 DRAM（实测顶端 0xaffdbf000） */
+/* 0x80000000..0xC00000000, 46 GiB: covers all DRAM on this device (highest observed 0xaffdbf000) */
 #define AGE_LINEAR_PHYS_SIZE 0xB80000000ULL
 #endif
 #ifndef AGE_LINEAR_VA_BASE

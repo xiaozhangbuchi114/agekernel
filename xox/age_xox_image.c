@@ -31,7 +31,7 @@ static bool age_xox_range_valid(struct age_xox_range range,
     uint64_t end;
 
     if (!range.size)
-        /* 空区（典型是可选签名）只要偏移不越出镜像即可。 */
+        /* Empty regions (typically an optional signature) only need their offset within the image. */
         return range.offset <= blob_size;
     if (!alignment || range.offset % alignment)
         return false;

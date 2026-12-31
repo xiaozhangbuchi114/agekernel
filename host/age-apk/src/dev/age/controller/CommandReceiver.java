@@ -15,11 +15,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
- * adb / 脚本侧的入口，用来在不点屏幕的情况下驱动控制器。
+ * adb / script entry point for driving the controller without touching the screen.
  *
- * 接收器在清单里声明了 android.permission.DUMP，这个权限只有 shell(uid 2000)、
- * root 和系统持有，普通应用无法发送，因此不需要额外加 token 就能挡住第三方 App。
- * 命令通过有序广播的原生结果回传 JSON：
+ * The receiver declares android.permission.DUMP in the manifest; only shell
+ * (uid 2000), root and system hold that permission, so third-party apps cannot
+ * send these broadcasts without an extra token. Commands return JSON through
+ * the ordered broadcast's native result:
  *
  *   adb shell am broadcast -a dev.age.controller.STATUS \
  *       -n dev.age.controller/.CommandReceiver
@@ -28,7 +29,8 @@ import java.util.List;
  *   adb shell am broadcast -a dev.age.controller.UNLOAD \
  *       -n dev.age.controller/.CommandReceiver --ei id 3
  *
- * 这些动作全部由 root 侧 bridge 执行，接收器本身不接触 /dev/ageipc。
+ * All actions run through the root-side bridge; the receiver itself never
+ * touches /dev/ageipc.
  */
 public final class CommandReceiver extends BroadcastReceiver {
     public static final String ACTION_STATUS = "dev.age.controller.STATUS";
@@ -48,7 +50,7 @@ public final class CommandReceiver extends BroadcastReceiver {
         final String path = intent == null ? null : intent.getStringExtra("path");
         final long moduleId = readModuleId(intent);
 
-        // su + bridge 是阻塞调用，不能占着广播接收器的主线程。
+        // su + bridge are blocking calls and must not run on the broadcast receiver's main thread.
         new Thread(() -> {
             String payload;
             try {
@@ -131,8 +133,8 @@ public final class CommandReceiver extends BroadcastReceiver {
             return failure("缺少 path");
         }
         try {
-            // 统一由 root 暂存：/sdcard 对应用本身受 scoped storage 限制，
-            // 而 su 能直接读，且 /data/local/tmp 也走同一条路径。
+            // Stage as root: the app is restricted by scoped storage for /sdcard,
+            // while su can read it directly and /data/local/tmp follows the same path.
             String staged = bridge.stageForRoot(path, "/data/local/tmp/age_upload.xox");
             String result = bridge.loadPath(staged);
             JSONObject json = new JSONObject();
@@ -183,7 +185,7 @@ public final class CommandReceiver extends BroadcastReceiver {
         }
     }
 
-    /** 把本地保存的模块全部重装回 AGE。 */
+    /** Reload all locally stored modules into AGE. */
     private String restore(Context context, AgeBridge bridge) {
         ModuleStore store = new ModuleStore(context);
         List<ModuleStore.Entry> entries = store.list();
@@ -209,7 +211,7 @@ public final class CommandReceiver extends BroadcastReceiver {
         }
     }
 
-    /** 导出一份当前 API 清单到外部文件目录。 */
+    /** Export the current API inventory to the external files directory. */
     private String export(Context context) {
         ModuleStore store = new ModuleStore(context);
         AgeBridge bridge = new AgeBridge(context);
@@ -276,7 +278,7 @@ public final class CommandReceiver extends BroadcastReceiver {
                 : message;
     }
 
-    /** am broadcast 的 --ei 是 int，--el 才是 long；两种都接受，字符串也能解析。 */
+    /** am broadcast uses --ei for int and --el for long; accept both and parse strings too. */
     private static long readModuleId(Intent intent) {
         if (intent == null || intent.getExtras() == null) {
             return 0L;

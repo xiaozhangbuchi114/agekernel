@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_title">AGE</string>
+    <string name="app_badge">EL1</string>
     <string name="nav_home">Home</string>
     <string name="nav_modules">Modules</string>
     <string name="nav_apis">API</string>
@@ -28,12 +29,19 @@
     <string name="action_deploy">Deploy bridge</string>
     <string name="action_refresh">Refresh</string>
 
+    <string name="card_bootpatch">Boot patch</string>
+    <string name="bootpatch_no_root">no root</string>
+    <string name="action_patch_boot">Select boot.img and patch</string>
+    <string name="bootpatch_idle">No boot image selected</string>
+    <string name="bootpatch_working">Patching boot.img…</string>
+    <string name="bootpatch_done">Saved to %1$s</string>
+    <string name="bootpatch_failed">Patch failed: %1$s</string>
+
     <string name="modules_empty">No modules loaded</string>
     <string name="action_uninstall">Uninstall</string>
     <string name="fab_install">Install and run</string>
     <string name="stored_modules">Stored modules: %1$d</string>
     <string name="action_restore">Reload all</string>
-    <string name="restore_hint">Stored modules are reloaded automatically after AGE restarts.</string>
 
     <string name="api_native">Native API</string>
     <string name="api_xox">XOX runtime API</string>

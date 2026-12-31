@@ -24,7 +24,7 @@ __pycache__/
 
 /rust/memory/target/
 
-# 模块示例产物
+# Module example artifacts
 /examples/xox/*/module.xox
 /examples/xox/*/module.signed.xox
 /examples/xox/*/signing.bin
@@ -33,15 +33,15 @@ __pycache__/
 /examples/xox/*/entry.d
 /examples/xox/*/module.elf
 
-# AGE 密钥已移除，不再需要
+# AGE keys were removed and are no longer needed
 /keys/
 /age_public_key.o
 
-# 控制端产物
+# Controller artifacts
 /build/age-apk/
 /build/age-apk-debug.keystore
 
-# 本地/厂商产物：不随仓库分发
+# Local/vendor artifacts (not distributed with the repository)
 /kernel
 /images/
 /abl/
@@ -50,7 +50,7 @@ __pycache__/
 /metadata/
 /*.img
 
-# 本地备份与构建产物
+# Local backups and build artifacts
 /.git.bootloader-backup/
 /.build/
 /.github/

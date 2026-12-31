@@ -1,12 +1,14 @@
 /*
- * 跨进程读取的「内核内」基线。
+ * In-kernel baseline for cross-process reads.
  *
- * paradise 的读是内核模块：解出 PFN 后经线性映射 memcpy（必要时才 vmap）。
- * 这段代码走的是 /proc/<pid>/mem 的 mem_rw 路径，同样在 Linux 内核里做
- * 页表遍历 + 拷贝，只是少了模块自己的 ioctl 与 PTE 拼装，因此可以作为
- * 「Linux 侧读取」的下界参照物，用来和 AGE 的物理窗口读取对比。
+ * The paradise read runs in a kernel module: resolve the PFN and memcpy via
+ * the linear map (vmap only when needed). This code goes through
+ * /proc/<pid>/mem mem_rw, which also walks page tables and copies inside the
+ * Linux kernel, but lacks the module ioctl and PTE assembly. It serves as the
+ * lower-bound reference for "Linux-side reads" when comparing against AGE's
+ * physical-window reads.
  *
- * 用法：mem_bench <pid> <offset> <len> <iters>
+ * Usage: mem_bench <pid> <offset> <len> <iters>
  */
 #include <fcntl.h>
 #include <stdint.h>
@@ -44,7 +46,7 @@ int main(int argc, char **argv)
 	if (!buffer)
 		return 1;
 
-	/* 预热一次，避免把首次缺页算进基准。 */
+	/* Warm up once so the first page fault is not included in the benchmark. */
 	if (pread(fd, buffer, length, (off_t)offset) != (ssize_t)length) {
 		perror("pread");
 		free(buffer);

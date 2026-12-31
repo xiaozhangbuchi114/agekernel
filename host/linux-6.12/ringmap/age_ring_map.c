@@ -30,8 +30,9 @@
 #define AGE_IPC_SIZE (12ULL * 1024ULL * 1024ULL)
 
 /*
- * 不走 misc：misc_open() 靠 misc_list 找设备，一删表项就打不开。
- * 这里注册独立 chrdev，名子用厂商风格，节点完全由 userspace 临时创建。
+ * Do not use misc: misc_open() finds devices through misc_list, and removing
+ * the entry makes it inaccessible. Register a dedicated chrdev with a
+ * vendor-style name here; userspace creates the node only temporarily.
  */
 #define AGE_RING_MAJOR 233
 #define AGE_RING_MINOR 0
@@ -85,11 +86,13 @@ static dev_t age_ring_dev;
 static struct cdev age_ring_cdev;
 
 /*
- * 隐藏模块自身，paradise 的做法再加一层：
- *   - kobject_del 去掉 /sys/module/age_ring_map；
- *   - list_del_init(&THIS_MODULE->list) 摘出模块链表，/proc/modules 与
- *     /proc/kallsyms 的模块符号都遍历这张表，一并看不到。
- * 副作用：模块从此不能 rmmod，迭代靠重启。
+ * Hide the module itself, adding another layer like paradise:
+ *   - kobject_del removes /sys/module/age_ring_map;
+ *   - list_del_init(&THIS_MODULE->list) removes the module from the module
+ *     list; /proc/modules and module symbols in /proc/kallsyms both walk that
+ *     list and also become invisible.
+ * Side effect: the module can no longer be rmmod'ed; iteration requires a
+ * reboot.
  */
 static void age_ring_hide(void)
 {

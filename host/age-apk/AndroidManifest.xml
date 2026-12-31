@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.age.controller"
-    android:versionCode="1"
-    android:versionName="0.1">
+    android:versionCode="2"
+    android:versionName="0.1.1">
 
     <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="34" />
 
@@ -11,6 +11,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:allowBackup="false"
+        android:extractNativeLibs="true"
         android:hasCode="true">
 
         <activity
@@ -24,8 +25,9 @@
             </intent-filter>
         </activity>
 
-        <!-- adb / 脚本入口。android.permission.DUMP 只有 shell、root 与系统持有，
-             普通应用无法发广播，因此无需额外 token 就在挡住第三方 App。 -->
+        <!-- adb / script entry point. android.permission.DUMP is held only by
+             shell, root and system, so third-party apps cannot send broadcasts
+             without an additional token. -->
         <receiver
             android:name=".CommandReceiver"
             android:exported="true"

@@ -120,7 +120,7 @@ struct age_ipc_xox_list_response {
     uint32_t reserved[2];
 };
 
-/* 物理访存：控制平面直接用，不经过模块。size 上限由 resident 限制。 */
+/* Physical memory access: used directly by the control plane without a module. Size is capped by the resident. */
 struct age_ipc_phys_request {
     uint64_t physical;
     uint32_t size;
@@ -140,7 +140,7 @@ struct age_ipc_service_list_response {
     uint32_t reserved[2];
 };
 
-/* 与 struct age_service_info 同布局，作为控制通道的上行条目。 */
+/* Same layout as struct age_service_info, used as an uplink entry on the control channel. */
 struct age_ipc_service_info {
     struct age_uuid uuid;
     uint32_t interface_version;

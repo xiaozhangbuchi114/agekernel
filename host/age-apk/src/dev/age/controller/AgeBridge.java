@@ -16,11 +16,12 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
- * AGE 控制通道的客户端。
+ * Client for the AGE control channel.
  *
- * 本进程从不 mmap /dev/ageipc，也不持有任何特权：所有寄存器读写都由原生
- * bridge（asset 里打包的可执行文件）以 root 身份完成，这里只负责把它部署到
- * /data/local/tmp、通过 su 调用它，并解析它输出的 k=v 结果。
+ * This process never mmaps /dev/ageipc and holds no privilege: all register
+ * access is performed as root by the native bridge (an executable packaged as
+ * an asset). This class only deploys it to /data/local/tmp, invokes it via
+ * su, and parses its k=v output.
  */
 final class AgeBridge {
     static final String DEVICE_PATH = "/data/local/tmp/age_bridge";
@@ -28,7 +29,7 @@ final class AgeBridge {
     static final String RINGMAP_PATH = "/data/local/tmp/age/age_ring_map.ko";
     private static final int TIMEOUT_SECONDS = 20;
 
-    /** 一次 su 执行的结果。 */
+    /** Result of one su invocation. */
     static final class Result {
         final int code;
         final String output;
@@ -43,7 +44,7 @@ final class AgeBridge {
         }
     }
 
-    /** 首页展示需要的运行信息，字段与 bridge status 输出一一对应。 */
+    /** Runtime information shown on the home page; fields mirror bridge status output. */
     static final class Status {
         final Map<String, String> values = new LinkedHashMap<>();
 
@@ -69,7 +70,7 @@ final class AgeBridge {
         }
     }
 
-    /** 已加载的 XOX 模块。 */
+    /** Loaded XOX module. */
     static final class Module {
         final long id;
         final int state;
@@ -107,13 +108,13 @@ final class AgeBridge {
         this.context = context;
     }
 
-    /** 当前是否拿到 root（KernelSU / Magisk 授权后才为真）。 */
+    /** Whether root is available (KernelSU / Magisk must grant it first). */
     boolean hasRoot() {
         Result result = su("id");
         return result.output != null && result.output.contains("uid=0");
     }
 
-    /** 读取 su 身份中的 uid 字段，未授权时返回空串。 */
+    /** Read the uid field from su identity; returns an empty string when unavailable. */
     String readIdentity() {
         Result result = su("id");
         for (String part : result.output.trim().split("\\s+")) {
@@ -124,7 +125,7 @@ final class AgeBridge {
         return "";
     }
 
-    /** 部署 bridge：把 asset 复制到缓存目录，由 root 搬到 /data/local/tmp，并确保内核模块已加载。 */
+    /** Deploy bridge: copy the asset to cache, move it to /data/local/tmp as root, and ensure the kernel module is loaded. */
     void deploy() throws IOException {
         File cached = new File(context.getCacheDir(), "age_bridge");
         copyAsset("age_bridge", cached, true);
@@ -141,7 +142,7 @@ final class AgeBridge {
         return su("grep -q '233 msm_smem' /proc/devices && echo yes").output.contains("yes");
     }
 
-    /** 检查 233 msm_smem 设备是否已注册；若重启后未加载则自动释放并 insmod age_ring_map.ko。 */
+    /** Check whether the 233 msm_smem device is registered; release and insmod age_ring_map.ko after a reboot if needed. */
     void ensureRingMap() throws IOException {
         if (ringMapLoaded()) {
             return;
@@ -173,7 +174,7 @@ final class AgeBridge {
         return su("test -x " + DEVICE_PATH + " && echo yes").output.contains("yes");
     }
 
-    /** 模块通过 service_publish 对外提供的 API。 */
+    /** API published by a module via service_publish. */
     static final class Service {
         final String uuid;
         final int version;
@@ -244,7 +245,7 @@ final class AgeBridge {
                             break;
                     }
                 } catch (NumberFormatException ignored) {
-                    // 保留已解析到的字段
+                    // Keep fields parsed so far
                 }
             }
             Service service = new Service(uuid, version, provider, methods, flags);
@@ -296,7 +297,7 @@ final class AgeBridge {
                         state = Integer.decode(value);
                     }
                 } catch (NumberFormatException ignored) {
-                    // 保留默认值，UI 上仍会显示模块名。
+                    // Keep defaults; the UI will still show the module name.
                 }
             }
             modules.add(new Module(id, state, name));
@@ -307,7 +308,7 @@ final class AgeBridge {
         return modules;
     }
 
-    /** 上传模块镜像并让 AGE 校验签名、装载、启动。 */
+    /** Upload a module image so AGE can verify, load and start it. */
     String load(File image) throws IOException {
         File cached = new File(context.getCacheDir(), "age_upload.xox");
         copyFile(image, cached);
@@ -320,7 +321,7 @@ final class AgeBridge {
         return loadPath(staged);
     }
 
-    /** 让 bridge 直接从设备路径装载模块（路径需 root 可读）。 */
+    /** Ask bridge to load a module directly from a device path (must be root-readable). */
     String loadPath(String devicePath) throws IOException {
         Result result = su(DEVICE_PATH + " load " + devicePath);
         String output = result.output.trim();
@@ -330,7 +331,7 @@ final class AgeBridge {
         return output;
     }
 
-    /** 由 root 把任意路径的文件暂存到 /data/local/tmp，绕开应用的存储权限。 */
+    /** Have root stage a file from any path into /data/local/tmp, bypassing app storage permissions. */
     String stageForRoot(String sourcePath, String stagedPath) throws IOException {
         Result result = su("cp '" + sourcePath + "' " + stagedPath
                 + " && chmod 644 " + stagedPath);
@@ -340,7 +341,7 @@ final class AgeBridge {
         return stagedPath;
     }
 
-    /** 把 bridge 输出里的 status=-N 换成 AGE 状态码名字，便于人读。 */
+    /** Replace status=-N in bridge output with the AGE status name for readability. */
     static String explain(String output) {
         int marker = output.indexOf("status=");
         if (marker < 0) {
@@ -362,7 +363,7 @@ final class AgeBridge {
         }
     }
 
-    /** 与 include/age/types.h 的 age_status 枚举一致。 */
+    /** Matches the age_status enum in include/age/types.h. */
     static String statusName(int code) {
         switch (code) {
             case 0:
@@ -402,7 +403,7 @@ final class AgeBridge {
         }
     }
 
-    /** 从 bridge 的 load 输出里取出模块 id，提取不到时返回 0。 */
+    /** Extract the module id from bridge load output; returns 0 if not found. */
     static long moduleIdFrom(String output) {
         int marker = output.indexOf("id=");
         if (marker < 0) {
@@ -427,7 +428,7 @@ final class AgeBridge {
         return context.getCacheDir();
     }
 
-    /** 把任意本地文件（含 content 已落地的缓存文件）再复制一份。 */
+    /** Copy any local file (including a cached file from a content URI). */
     void copyFileToCache(File source, File target) throws IOException {
         copyFile(source, target);
     }
@@ -441,7 +442,7 @@ final class AgeBridge {
         return output;
     }
 
-    /** 从 content:// 选中的文件复制到缓存，供 load() 使用。 */
+    /** Copy a content:// selection into cache for load(). */
     void copyFromUri(android.net.Uri uri, File target) throws IOException {
         try (InputStream input = context.getContentResolver().openInputStream(uri)) {
             if (input == null) {
